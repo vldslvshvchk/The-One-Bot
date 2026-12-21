@@ -15,6 +15,7 @@ import (
 	"github.com/vldslvshvchk/The-One-Bot/internal/config"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/netwatch"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/system"
+	"github.com/vldslvshvchk/The-One-Bot/internal/modules/updater"
 	"github.com/vldslvshvchk/The-One-Bot/internal/ndmc"
 	"github.com/vldslvshvchk/The-One-Bot/internal/netroute"
 	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
@@ -154,6 +155,21 @@ func run(configPath string) error {
 			return fmt.Errorf("init netwatch: %w", err)
 		}
 		modules = append(modules, nw)
+	}
+	if cfg.UpdateEnabled {
+		up, err := updater.New(updater.Config{
+			Repo:          cfg.UpdateRepo,
+			CurrentVer:    Version,
+			DataDir:       cfg.DataDir,
+			CheckInterval: time.Duration(cfg.UpdateCheckInterval) * time.Hour,
+			DisableIPv6:   cfg.DisableIPv6,
+			ProxyURL:      cfg.ProxyURL,
+			GetRoute:      tg.CurrentRoute,
+		})
+		if err != nil {
+			return fmt.Errorf("init updater: %w", err)
+		}
+		modules = append(modules, up)
 	}
 
 	if len(modules) == 0 {

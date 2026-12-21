@@ -26,9 +26,12 @@ type Config struct {
 	DiskPath           string
 	NetPollInterval    int
 	NetOfflineDebounce int
-	NetNotify          bool
-	NetHistoryLimit    int
-	EnabledModules     []string
+	NetNotify           bool
+	NetHistoryLimit     int
+	UpdateEnabled       bool
+	UpdateRepo          string
+	UpdateCheckInterval int
+	EnabledModules      []string
 }
 
 // Load reads KEY=VALUE pairs from path (if provided and exists), applies
@@ -99,9 +102,12 @@ func Load(path string) (Config, error) {
 		DiskPath:           get("DISK_PATH", "/opt"),
 		NetPollInterval:    parseInt(get("NET_POLL_INTERVAL", "20"), 20),
 		NetOfflineDebounce: parseInt(get("NET_OFFLINE_DEBOUNCE", "90"), 90),
-		NetNotify:          parseBool(get("NET_NOTIFY", "true"), true),
-		NetHistoryLimit:    parseInt(get("NET_HISTORY_LIMIT", "100"), 100),
-		EnabledModules:     parseList(get("ENABLED_MODULES", "system,netwatch")),
+		NetNotify:           parseBool(get("NET_NOTIFY", "true"), true),
+		NetHistoryLimit:     parseInt(get("NET_HISTORY_LIMIT", "100"), 100),
+		UpdateEnabled:       parseBool(get("UPDATE_ENABLED", "true"), true),
+		UpdateRepo:          get("UPDATE_REPO", "vldslvshvchk/The-One-Bot"),
+		UpdateCheckInterval: parseInt(get("UPDATE_CHECK_INTERVAL", "6"), 6),
+		EnabledModules:      parseList(get("ENABLED_MODULES", "system,netwatch")),
 	}
 
 	chatStr := get("TG_CHAT_ID", "")
@@ -121,6 +127,9 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.NetHistoryLimit < 10 {
 		cfg.NetHistoryLimit = 10
+	}
+	if cfg.UpdateCheckInterval < 0 {
+		cfg.UpdateCheckInterval = 0
 	}
 
 	return cfg, nil

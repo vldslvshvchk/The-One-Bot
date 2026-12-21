@@ -92,6 +92,7 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 
 	now := time.Now()
 	var events []Event
+	var notifyEvents []Event
 
 	m.store.mu.Lock()
 	dirty := false
@@ -131,6 +132,9 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			if notify {
 				m.store.addEventLocked(ev)
 				events = append(events, ev)
+				if !rec.Muted {
+					notifyEvents = append(notifyEvents, ev)
+				}
 			}
 			continue
 		}
@@ -169,6 +173,9 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			}
 			m.store.addEventLocked(ev)
 			events = append(events, ev)
+			if !rec.Muted {
+				notifyEvents = append(notifyEvents, ev)
+			}
 		}
 	}
 
@@ -200,6 +207,9 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			}
 			m.store.addEventLocked(ev)
 			events = append(events, ev)
+			if !rec.Muted {
+				notifyEvents = append(notifyEvents, ev)
+			}
 		}
 	}
 
@@ -211,11 +221,14 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 	m.store.mu.Unlock()
 
 	if notify && notifier != nil {
-		for _, ev := range events {
+		for _, ev := range notifyEvents {
 			text := formatEvent(ev)
 			kb := &telegram.InlineKeyboard{
 				InlineKeyboard: [][]telegram.InlineButton{
-					{{Text: "🔍 Карточка устройства", CallbackData: "netwatch:dev:" + ev.MAC}},
+					{
+						{Text: "🔍 Карточка", CallbackData: "netwatch:dev:" + ev.MAC},
+						{Text: "🔕 Заглушить", CallbackData: "netwatch:mute:" + ev.MAC},
+					},
 				},
 			}
 			if err := notifier.Send(ctx, text, kb); err != nil {
@@ -277,6 +290,28 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		text, kb := m.renderDevice(ctx, mac)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Доступ разрешён"}, nil
 
+	case strings.HasPrefix(action, "mute:"):
+		mac := strings.ToLower(strings.TrimPrefix(action, "mute:"))
+		if !ndmc.ValidMAC(mac) {
+			return bot.CallbackResult{}, fmt.Errorf("некорректный MAC")
+		}
+		if _, err := m.store.SetMuted(mac, true); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		text, kb := m.renderDevice(ctx, mac)
+		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Уведомления выключены"}, nil
+
+	case strings.HasPrefix(action, "unmute:"):
+		mac := strings.ToLower(strings.TrimPrefix(action, "unmute:"))
+		if !ndmc.ValidMAC(mac) {
+			return bot.CallbackResult{}, fmt.Errorf("некорректный MAC")
+		}
+		if _, err := m.store.SetMuted(mac, false); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		text, kb := m.renderDevice(ctx, mac)
+		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Уведомления включены"}, nil
+
 	default:
 		return bot.CallbackResult{Toast: "Неизвестное действие"}, nil
 	}
@@ -313,6 +348,7 @@ func (m *Module) renderList(ctx context.Context, mode string, page int) (string,
 		if prev, ok := known[mac]; ok {
 			rec.FirstSeen = prev.FirstSeen
 			rec.LastSeen = prev.LastSeen
+			rec.Muted = prev.Muted
 		}
 		if h.Active {
 			online = append(online, rec)
@@ -368,13 +404,17 @@ func (m *Module) renderList(ctx context.Context, mode string, page int) (string,
 			if !d.Online {
 				icon = "⚪"
 			}
-			line := fmt.Sprintf("%s <b>%s</b>", icon, html.EscapeString(d.Name))
+			muteMark := ""
+			if d.Muted {
+				muteMark = " 🔕"
+			}
+			line := fmt.Sprintf("%s <b>%s</b>%s", icon, html.EscapeString(d.Name), muteMark)
 			if d.IP != "" {
 				line += fmt.Sprintf(" • <code>%s</code>", html.EscapeString(d.IP))
 			}
 			sb.WriteString(line + "\n")
 
-			label := icon + " " + truncate(d.Name, 26)
+			label := icon + " " + truncate(d.Name, 24) + muteMark
 			rows = append(rows, []telegram.InlineButton{
 				{Text: label, CallbackData: "netwatch:dev:" + d.MAC},
 			})
@@ -513,10 +553,19 @@ func (m *Module) renderDevice(ctx context.Context, mac string) (string, *telegra
 		accessLabel = "🚫 Заблокирован"
 		toggleBtn = telegram.InlineButton{Text: "✅ Разблокировать", CallbackData: "netwatch:permit:" + mac}
 	}
-	fmt.Fprintf(&sb, "Доступ в интернет: %s", accessLabel)
+	fmt.Fprintf(&sb, "Доступ в интернет: %s\n", accessLabel)
+
+	notifyLabel := "🔔 Вкл"
+	notifyBtn := telegram.InlineButton{Text: "🔕 Выкл уведомления", CallbackData: "netwatch:mute:" + mac}
+	if stored.Muted {
+		notifyLabel = "🔕 Выкл"
+		notifyBtn = telegram.InlineButton{Text: "🔔 Вкл уведомления", CallbackData: "netwatch:unmute:" + mac}
+	}
+	fmt.Fprintf(&sb, "Уведомления: %s", notifyLabel)
 
 	kb := &telegram.InlineKeyboard{
 		InlineKeyboard: [][]telegram.InlineButton{
+			{notifyBtn},
 			{toggleBtn, {Text: "🔄 Обновить", CallbackData: "netwatch:dev:" + mac}},
 			{{Text: "⬅️ К списку", CallbackData: "netwatch:list:on:0"}},
 		},

@@ -16,6 +16,7 @@ import (
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/netwatch"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/system"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/updater"
+	"github.com/vldslvshvchk/The-One-Bot/internal/modules/vpn"
 	"github.com/vldslvshvchk/The-One-Bot/internal/ndmc"
 	"github.com/vldslvshvchk/The-One-Bot/internal/netroute"
 	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
@@ -155,6 +156,17 @@ func run(configPath string) error {
 			return fmt.Errorf("init netwatch: %w", err)
 		}
 		modules = append(modules, nw)
+	}
+	if cfg.VPNEnabled {
+		vm, err := vpn.New(ndmcClient, vpn.Config{
+			DataDir:      cfg.DataDir,
+			PollInterval: time.Duration(cfg.VPNPollInterval) * time.Second,
+			Debounce:     time.Duration(cfg.VPNDebounce) * time.Second,
+		})
+		if err != nil {
+			return fmt.Errorf("init vpn: %w", err)
+		}
+		modules = append(modules, vm)
 	}
 	if cfg.UpdateEnabled {
 		up, err := updater.New(updater.Config{

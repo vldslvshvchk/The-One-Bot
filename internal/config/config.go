@@ -28,6 +28,9 @@ type Config struct {
 	NetOfflineDebounce int
 	NetNotify           bool
 	NetHistoryLimit     int
+	VPNEnabled          bool
+	VPNPollInterval     int
+	VPNDebounce         int
 	UpdateEnabled       bool
 	UpdateRepo          string
 	UpdateCheckInterval int
@@ -104,6 +107,9 @@ func Load(path string) (Config, error) {
 		NetOfflineDebounce: parseInt(get("NET_OFFLINE_DEBOUNCE", "90"), 90),
 		NetNotify:           parseBool(get("NET_NOTIFY", "true"), true),
 		NetHistoryLimit:     parseInt(get("NET_HISTORY_LIMIT", "100"), 100),
+		VPNEnabled:          parseBool(get("VPN_ENABLED", "true"), true),
+		VPNPollInterval:     parseInt(get("VPN_POLL_INTERVAL", "15"), 15),
+		VPNDebounce:         parseInt(get("VPN_DEBOUNCE", "15"), 15),
 		UpdateEnabled:       parseBool(get("UPDATE_ENABLED", "true"), true),
 		UpdateRepo:          get("UPDATE_REPO", "vldslvshvchk/The-One-Bot"),
 		UpdateCheckInterval: parseInt(get("UPDATE_CHECK_INTERVAL", "6"), 6),
@@ -127,6 +133,12 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.NetHistoryLimit < 10 {
 		cfg.NetHistoryLimit = 10
+	}
+	if cfg.VPNPollInterval < 10 {
+		cfg.VPNPollInterval = 10
+	}
+	if cfg.VPNDebounce < 0 {
+		cfg.VPNDebounce = 0
 	}
 	if cfg.UpdateCheckInterval < 0 {
 		cfg.UpdateCheckInterval = 0

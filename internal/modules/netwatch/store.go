@@ -17,6 +17,7 @@ type DeviceRecord struct {
 	Vendor    string    `json:"vendor,omitempty"`
 	Interface string    `json:"interface,omitempty"`
 	Online    bool      `json:"online"`
+	Muted     bool      `json:"muted,omitempty"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
 }
@@ -120,6 +121,27 @@ func (s *Store) GetDevice(mac string) (DeviceRecord, bool) {
 	defer s.mu.Unlock()
 	d, ok := s.state.Devices[mac]
 	return d, ok
+}
+
+// SetMuted updates the per-device notification mute flag and persists it.
+// Returns the new muted state.
+func (s *Store) SetMuted(mac string, muted bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.state.Devices[mac]
+	if !ok {
+		rec = DeviceRecord{
+			MAC:       mac,
+			Name:      mac,
+			FirstSeen: time.Now(),
+		}
+	}
+	rec.Muted = muted
+	s.state.Devices[mac] = rec
+	if err := s.saveLocked(); err != nil {
+		return false, err
+	}
+	return rec.Muted, nil
 }
 
 func (s *Store) addEventLocked(ev Event) {

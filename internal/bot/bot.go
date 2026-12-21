@@ -1,0 +1,273 @@
+package bot
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
+)
+
+// Bot coordinates Telegram polling, authorization, menu rendering, and modules.
+type Bot struct {
+	tg        *telegram.Client
+	chatID    int64
+	version   string
+	modules   []Module
+	modByName map[string]Module
+	modByCmd  map[string]Module
+}
+
+// New constructs a Bot instance.
+func New(tg *telegram.Client, chatID int64, version string, modules []Module) *Bot {
+	b := &Bot{
+		tg:        tg,
+		chatID:    chatID,
+		version:   version,
+		modules:   modules,
+		modByName: make(map[string]Module, len(modules)),
+		modByCmd:  make(map[string]Module),
+	}
+	for _, m := range modules {
+		b.modByName[m.Name()] = m
+		for _, c := range m.Commands() {
+			b.modByCmd[strings.ToLower(c.Name)] = m
+		}
+	}
+	return b
+}
+
+// Send delivers a notification to the authorized chat.
+func (b *Bot) Send(ctx context.Context, text string, kb *telegram.InlineKeyboard) error {
+	_, err := b.tg.SendMessage(ctx, b.chatID, text, kb)
+	return err
+}
+
+// Run starts module background workers and runs the Telegram long-polling loop
+// until ctx is cancelled.
+func (b *Bot) Run(ctx context.Context) error {
+	me, err := b.tg.GetMe(ctx)
+	if err != nil {
+		return fmt.Errorf("telegram getMe failed: %w", err)
+	}
+	log.Printf("connected as @%s (id=%d), version=%s", me.Username, me.ID, b.version)
+
+	cmds := []telegram.BotCommand{
+		{Command: "start", Description: "Главное меню"},
+		{Command: "help", Description: "Справка и команды"},
+	}
+	for _, m := range b.modules {
+		for _, c := range m.Commands() {
+			cmds = append(cmds, telegram.BotCommand{
+				Command:     c.Name,
+				Description: c.Description,
+			})
+		}
+	}
+	if err := b.tg.SetMyCommands(ctx, cmds); err != nil {
+		log.Printf("warning: setMyCommands failed: %v", err)
+	}
+
+	for _, m := range b.modules {
+		log.Printf("starting module: %s", m.Name())
+		m.Start(ctx, b)
+	}
+
+	var offset int64
+	backoff := 2 * time.Second
+
+	for {
+		if ctx.Err() != nil {
+			log.Printf("shutdown requested, stopping polling")
+			return nil
+		}
+
+		updates, err := b.tg.GetUpdates(ctx, offset, 30)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			log.Printf("getUpdates error: %v (retry in %s)", err, backoff)
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return nil
+			}
+			if backoff < 30*time.Second {
+				backoff *= 2
+				if backoff > 30*time.Second {
+					backoff = 30 * time.Second
+				}
+			}
+			continue
+		}
+		backoff = 2 * time.Second
+
+		for _, u := range updates {
+			if u.UpdateID >= offset {
+				offset = u.UpdateID + 1
+			}
+			b.handleUpdate(ctx, u)
+		}
+	}
+}
+
+func (b *Bot) handleUpdate(ctx context.Context, u telegram.Update) {
+	if u.CallbackQuery != nil {
+		b.handleCallback(ctx, u.CallbackQuery)
+		return
+	}
+	if u.Message != nil {
+		b.handleMessage(ctx, u.Message)
+	}
+}
+
+func (b *Bot) handleMessage(ctx context.Context, msg *telegram.Message) {
+	if msg.Chat.ID != b.chatID {
+		log.Printf("ignored message from unauthorized chat_id=%d", msg.Chat.ID)
+		return
+	}
+
+	text := strings.TrimSpace(msg.Text)
+	if !strings.HasPrefix(text, "/") {
+		return
+	}
+
+	parts := strings.Fields(text)
+	rawCmd := strings.TrimPrefix(parts[0], "/")
+	if idx := strings.IndexByte(rawCmd, '@'); idx >= 0 {
+		rawCmd = rawCmd[:idx]
+	}
+	cmd := strings.ToLower(rawCmd)
+	args := ""
+	if len(parts) > 1 {
+		args = strings.Join(parts[1:], " ")
+	}
+
+	switch cmd {
+	case "start", "menu":
+		menuText, kb := b.mainMenu()
+		b.reply(ctx, menuText, kb)
+	case "help":
+		b.reply(ctx, b.helpText(), b.backToMenuKeyboard())
+	default:
+		mod, ok := b.modByCmd[cmd]
+		if !ok {
+			b.reply(ctx, "Неизвестная команда. Отправь /help для списка команд.", b.backToMenuKeyboard())
+			return
+		}
+		respText, kb, err := mod.HandleCommand(ctx, cmd, args)
+		if err != nil {
+			log.Printf("module %s command /%s failed: %v", mod.Name(), cmd, err)
+			b.reply(ctx, fmt.Sprintf("⚠️ Ошибка: <code>%s</code>", html.EscapeString(err.Error())), b.backToMenuKeyboard())
+			return
+		}
+		b.reply(ctx, respText, kb)
+	}
+}
+
+func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
+	if q.Message == nil || q.Message.Chat.ID != b.chatID {
+		log.Printf("ignored callback from unauthorized user/chat")
+		return
+	}
+
+	data := q.Data
+	if data == "menu:home" {
+		_ = b.tg.AnswerCallback(ctx, q.ID, "", false)
+		menuText, kb := b.mainMenu()
+		if err := b.tg.EditMessageText(ctx, q.Message.Chat.ID, q.Message.MessageID, menuText, kb); err != nil {
+			log.Printf("edit main menu failed: %v", err)
+		}
+		return
+	}
+
+	if strings.HasPrefix(data, "open:") {
+		modName := strings.TrimPrefix(data, "open:")
+		mod, ok := b.modByName[modName]
+		if !ok || len(mod.Commands()) == 0 {
+			_ = b.tg.AnswerCallback(ctx, q.ID, "Модуль не найден", true)
+			return
+		}
+		_ = b.tg.AnswerCallback(ctx, q.ID, "", false)
+		respText, kb, err := mod.HandleCommand(ctx, mod.Commands()[0].Name, "")
+		if err != nil {
+			respText = fmt.Sprintf("⚠️ Ошибка: <code>%s</code>", html.EscapeString(err.Error()))
+			kb = b.backToMenuKeyboard()
+		}
+		if err := b.tg.EditMessageText(ctx, q.Message.Chat.ID, q.Message.MessageID, respText, kb); err != nil {
+			log.Printf("open module %s failed: %v", modName, err)
+		}
+		return
+	}
+
+	modName, action, ok := strings.Cut(data, ":")
+	if !ok {
+		_ = b.tg.AnswerCallback(ctx, q.ID, "Неизвестное действие", false)
+		return
+	}
+	mod, ok := b.modByName[modName]
+	if !ok {
+		_ = b.tg.AnswerCallback(ctx, q.ID, "Модуль отключён", true)
+		return
+	}
+
+	res, err := mod.HandleCallback(ctx, action)
+	if err != nil {
+		log.Printf("module %s callback %q failed: %v", modName, action, err)
+		_ = b.tg.AnswerCallback(ctx, q.ID, "Ошибка: "+err.Error(), true)
+		return
+	}
+
+	_ = b.tg.AnswerCallback(ctx, q.ID, res.Toast, res.Alert)
+	if res.Text != "" {
+		if err := b.tg.EditMessageText(ctx, q.Message.Chat.ID, q.Message.MessageID, res.Text, res.Keyboard); err != nil {
+			log.Printf("edit message for %s:%s failed: %v", modName, action, err)
+		}
+	}
+}
+
+func (b *Bot) mainMenu() (string, *telegram.InlineKeyboard) {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "🤖 <b>The One Bot</b> <code>%s</code>\n\n", html.EscapeString(b.version))
+	sb.WriteString("Выбери раздел:")
+
+	rows := make([][]telegram.InlineButton, 0, len(b.modules))
+	for _, m := range b.modules {
+		rows = append(rows, []telegram.InlineButton{
+			{Text: m.Title(), CallbackData: "open:" + m.Name()},
+		})
+	}
+	return sb.String(), &telegram.InlineKeyboard{InlineKeyboard: rows}
+}
+
+func (b *Bot) helpText() string {
+	var sb strings.Builder
+	sb.WriteString("ℹ️ <b>Справка</b>\n\n")
+	sb.WriteString("/start — главное меню\n")
+	sb.WriteString("/help — список команд\n")
+	for _, m := range b.modules {
+		for _, c := range m.Commands() {
+			fmt.Fprintf(&sb, "/%s — %s\n", html.EscapeString(c.Name), html.EscapeString(c.Description))
+		}
+	}
+	fmt.Fprintf(&sb, "\nВерсия: <code>%s</code>", html.EscapeString(b.version))
+	return sb.String()
+}
+
+func (b *Bot) backToMenuKeyboard() *telegram.InlineKeyboard {
+	return &telegram.InlineKeyboard{
+		InlineKeyboard: [][]telegram.InlineButton{
+			{{Text: "⬅️ Главное меню", CallbackData: "menu:home"}},
+		},
+	}
+}
+
+func (b *Bot) reply(ctx context.Context, text string, kb *telegram.InlineKeyboard) {
+	if _, err := b.tg.SendMessage(ctx, b.chatID, text, kb); err != nil {
+		log.Printf("sendMessage failed: %v", err)
+	}
+}

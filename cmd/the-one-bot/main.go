@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
+	"github.com/vldslvshvchk/The-One-Bot/internal/config"
+	"github.com/vldslvshvchk/The-One-Bot/internal/modules/netwatch"
+	"github.com/vldslvshvchk/The-One-Bot/internal/modules/system"
+	"github.com/vldslvshvchk/The-One-Bot/internal/ndmc"
+	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
+)
+
+// Version is set at build time via -ldflags "-X main.Version=...".
+var Version = "dev"
+
+func main() {
+	configPath := flag.String("config", "/opt/the-one-bot/config.env", "path to config.env")
+	flag.Parse()
+
+	sub := "run"
+	if flag.NArg() > 0 {
+		sub = flag.Arg(0)
+	}
+
+	switch sub {
+	case "version":
+		fmt.Println(Version)
+		return
+
+	case "check":
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			log.Fatalf("config error: %v", err)
+		}
+		if err := cfg.Validate(); err != nil {
+			log.Fatalf("config invalid: %v", err)
+		}
+		tg, err := telegram.New(telegram.Options{
+			Token:       cfg.BotToken,
+			APIURL:      cfg.APIURL,
+			DisableIPv6: cfg.DisableIPv6,
+			ProxyURL:    cfg.ProxyURL,
+			Timeout:     15 * time.Second,
+		})
+		if err != nil {
+			log.Fatalf("telegram init error: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		me, err := tg.GetMe(ctx)
+		if err != nil {
+			log.Fatalf("telegram check failed: %v", err)
+		}
+		fmt.Printf("OK: @%s (id=%d), version=%s\n", me.Username, me.ID, Version)
+		return
+
+	case "run":
+		if err := run(*configPath); err != nil {
+			log.Fatalf("fatal: %v", err)
+		}
+
+	default:
+		fmt.Fprintf(os.Stderr, "usage: the-one-bot [-config path] [run|check|version]\n")
+		os.Exit(2)
+	}
+}
+
+func run(configPath string) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+
+	tg, err := telegram.New(telegram.Options{
+		Token:       cfg.BotToken,
+		APIURL:      cfg.APIURL,
+		DisableIPv6: cfg.DisableIPv6,
+		ProxyURL:    cfg.ProxyURL,
+		Timeout:     45 * time.Second,
+	})
+	if err != nil {
+		return err
+	}
+
+	ndmcClient := ndmc.New(cfg.NDMCPath)
+
+	var modules []bot.Module
+	if cfg.HasModule("system") {
+		modules = append(modules, system.New(ndmcClient, cfg.DiskPath))
+	}
+	if cfg.HasModule("netwatch") {
+		nw, err := netwatch.New(ndmcClient, netwatch.Config{
+			DataDir:         cfg.DataDir,
+			PollInterval:    time.Duration(cfg.NetPollInterval) * time.Second,
+			OfflineDebounce: time.Duration(cfg.NetOfflineDebounce) * time.Second,
+			Notify:          cfg.NetNotify,
+			HistoryLimit:    cfg.NetHistoryLimit,
+		})
+		if err != nil {
+			return fmt.Errorf("init netwatch: %w", err)
+		}
+		modules = append(modules, nw)
+	}
+
+	if len(modules) == 0 {
+		return fmt.Errorf("no modules enabled (check ENABLED_MODULES)")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	b := bot.New(tg, cfg.ChatID, Version, modules)
+	return b.Run(ctx)
+}

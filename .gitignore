@@ -1,0 +1,19 @@
+# Build artifacts
+bin/
+dist/
+*.tar.gz
+*.sha256
+
+# Local secrets & runtime state
+config.env
+*.env
+!config.example.env
+data/
+*.log
+*.pid
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

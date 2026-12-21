@@ -1,0 +1,175 @@
+package config
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// Config holds all runtime settings for The One Bot.
+type Config struct {
+	BotToken           string
+	ChatID             int64
+	DisableIPv6        bool
+	ProxyURL           string
+	APIURL             string
+	NDMCPath           string
+	DataDir            string
+	DiskPath           string
+	NetPollInterval    int
+	NetOfflineDebounce int
+	NetNotify          bool
+	NetHistoryLimit    int
+	EnabledModules     []string
+}
+
+// Load reads KEY=VALUE pairs from path (if provided and exists), applies
+// environment variable overrides, and returns a validated Config.
+func Load(path string) (Config, error) {
+	values := make(map[string]string)
+
+	if path != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			return Config{}, fmt.Errorf("open config %q: %w", path, err)
+		}
+		defer f.Close()
+
+		scanner := bufio.NewScanner(f)
+		lineNo := 0
+		for scanner.Scan() {
+			lineNo++
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			k, v, ok := strings.Cut(line, "=")
+			if !ok {
+				return Config{}, fmt.Errorf("config line %d: expected KEY=VALUE", lineNo)
+			}
+			k = strings.TrimSpace(k)
+			if k == "" {
+				return Config{}, fmt.Errorf("config line %d: empty key", lineNo)
+			}
+			v = unquote(strings.TrimSpace(v))
+			values[k] = v
+		}
+		if err := scanner.Err(); err != nil {
+			return Config{}, fmt.Errorf("read config %q: %w", path, err)
+		}
+	}
+
+	get := func(key, def string) string {
+		if env, ok := os.LookupEnv(key); ok {
+			return strings.TrimSpace(env)
+		}
+		if v, ok := values[key]; ok {
+			return v
+		}
+		return def
+	}
+
+	cfg := Config{
+		BotToken:           get("TG_BOT_TOKEN", ""),
+		DisableIPv6:        parseBool(get("DISABLE_IPV6", "true"), true),
+		ProxyURL:           get("TG_PROXY", ""),
+		APIURL:             strings.TrimRight(get("TG_API_URL", "https://api.telegram.org"), "/"),
+		NDMCPath:           get("NDMC_PATH", "/bin/ndmc"),
+		DataDir:            get("DATA_DIR", "/opt/the-one-bot/data"),
+		DiskPath:           get("DISK_PATH", "/opt"),
+		NetPollInterval:    parseInt(get("NET_POLL_INTERVAL", "20"), 20),
+		NetOfflineDebounce: parseInt(get("NET_OFFLINE_DEBOUNCE", "90"), 90),
+		NetNotify:          parseBool(get("NET_NOTIFY", "true"), true),
+		NetHistoryLimit:    parseInt(get("NET_HISTORY_LIMIT", "100"), 100),
+		EnabledModules:     parseList(get("ENABLED_MODULES", "system,netwatch")),
+	}
+
+	chatStr := get("TG_CHAT_ID", "")
+	if chatStr != "" {
+		id, err := strconv.ParseInt(chatStr, 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TG_CHAT_ID %q: %w", chatStr, err)
+		}
+		cfg.ChatID = id
+	}
+
+	if cfg.NetPollInterval < 10 {
+		cfg.NetPollInterval = 10
+	}
+	if cfg.NetOfflineDebounce < 0 {
+		cfg.NetOfflineDebounce = 0
+	}
+	if cfg.NetHistoryLimit < 10 {
+		cfg.NetHistoryLimit = 10
+	}
+
+	return cfg, nil
+}
+
+// Validate checks that mandatory Telegram settings are present.
+func (c Config) Validate() error {
+	if c.BotToken == "" {
+		return errors.New("TG_BOT_TOKEN is required")
+	}
+	if c.ChatID == 0 {
+		return errors.New("TG_CHAT_ID is required")
+	}
+	return nil
+}
+
+// HasModule reports whether the named module is enabled.
+func (c Config) HasModule(name string) bool {
+	target := strings.ToLower(strings.TrimSpace(name))
+	for _, m := range c.EnabledModules {
+		if strings.ToLower(m) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func unquote(v string) string {
+	if len(v) >= 2 {
+		if (v[0] == '\'' && v[len(v)-1] == '\'') || (v[0] == '"' && v[len(v)-1] == '"') {
+			return v[1 : len(v)-1]
+		}
+	}
+	return v
+}
+
+func parseBool(s string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
+	}
+}
+
+func parseInt(s string, def int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func parseList(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

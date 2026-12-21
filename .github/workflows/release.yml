@@ -1,0 +1,72 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - run: go vet ./...
+      - run: go test -race -v ./...
+
+  release:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Cross-compile and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          LDFLAGS="-s -w -X main.Version=${VERSION}"
+          mkdir -p dist
+
+          build_one() {
+            local arch_name="$1"
+            local goos="$2"
+            local goarch="$3"
+            shift 3
+            local stage="dist/stage-${arch_name}"
+            rm -rf "$stage"
+            mkdir -p "$stage"
+            env CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" "$@" \
+              go build -trimpath -ldflags "$LDFLAGS" -o "$stage/the-one-bot" ./cmd/the-one-bot
+            cp scripts/S98theonebot scripts/uninstall.sh config.example.env "$stage/"
+            chmod +x "$stage/the-one-bot" "$stage/S98theonebot" "$stage/uninstall.sh"
+            tar -C "$stage" -czf "dist/the-one-bot-${VERSION}-linux-${arch_name}.tar.gz" .
+            rm -rf "$stage"
+          }
+
+          build_one mipsle linux mipsle GOMIPS=softfloat
+          build_one mips   linux mips   GOMIPS=softfloat
+          build_one arm64  linux arm64
+          build_one armv7  linux arm    GOARM=7
+          build_one amd64  linux amd64
+
+          (cd dist && sha256sum *.tar.gz > checksums.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/checksums.txt
+          generate_release_notes: true

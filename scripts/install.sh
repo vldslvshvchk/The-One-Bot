@@ -2,37 +2,32 @@
 set -eu
 
 # Lightweight installer for The One Bot (Entware routers).
-# Usage:
-#   sh install.sh [--repo owner/repo] [--version v0.1.0]
+# Safe for both:
+#   curl -fsSL https://vldslvshvchk.github.io/The-One-Bot/install.sh | sh
+# and:
+#   sh /tmp/install.sh [--repo owner/repo] [--version v0.1.0]
+#
+# Non-interactive install:
+#   TG_BOT_TOKEN=... TG_CHAT_ID=... [TG_PROXY=...] curl -fsSL ... | sh
 
-REPO="${TOB_REPO:-vldslvshvchk/The-One-Bot}"
-VERSION="${TOB_VERSION:-latest}"
-BASE_DIR=/opt/the-one-bot
-INIT_SCRIPT=/opt/etc/init.d/S98theonebot
-CONF="$BASE_DIR/config.env"
-TMP_DIR=/opt/tmp/theonebot-install.$$
-
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --repo)    REPO="$2"; shift 2 ;;
-        --version) VERSION="$2"; shift 2 ;;
-        *) echo "Unknown argument: $1" >&2; exit 2 ;;
-    esac
-done
+TMP_DIR="/opt/tmp/theonebot-install.$$"
 
 cleanup() {
     rm -rf "$TMP_DIR"
 }
-trap cleanup 0 INT TERM
 
-if [ "$(id -u)" != "0" ]; then
-    echo "Run as root." >&2
-    exit 1
-fi
-if [ ! -x /bin/ndmc ]; then
-    echo "/bin/ndmc not found. This installer targets compatible Entware routers." >&2
-    exit 1
-fi
+prompt_read() {
+    _prompt="$1"
+    _var_name="$2"
+    _val=""
+    printf "%s" "$_prompt" > /dev/tty
+    if ! IFS= read -r _val < /dev/tty; then
+        echo "" >&2
+        echo "Failed to read input from terminal." >&2
+        exit 1
+    fi
+    eval "$_var_name=\$_val"
+}
 
 detect_arch() {
     if command -v opkg >/dev/null 2>&1; then
@@ -69,64 +64,105 @@ download() {
     elif command -v wget >/dev/null 2>&1; then
         wget -q --timeout=60 "$_url" -O "$_out"
     else
-        echo "curl or wget is required (opkg install curl ca-certificates)." >&2
+        echo "curl or wget is required (opkg update && opkg install curl ca-certificates)." >&2
         return 1
     fi
 }
 
-ARCH=$(detect_arch)
-echo "Detected architecture: $ARCH"
+main() {
+    trap cleanup 0 INT TERM
 
-if [ "$VERSION" = "latest" ]; then
-    echo "Resolving latest release from github.com/$REPO..."
-    mkdir -p "$TMP_DIR"
-    download "https://api.github.com/repos/$REPO/releases/latest" "$TMP_DIR/release.json"
-    VERSION=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$TMP_DIR/release.json" | head -1)
-    [ -n "$VERSION" ] || { echo "Failed to determine latest release tag." >&2; exit 1; }
-fi
+    REPO="${TOB_REPO:-vldslvshvchk/The-One-Bot}"
+    VERSION="${TOB_VERSION:-latest}"
+    BASE_DIR=/opt/the-one-bot
+    INIT_SCRIPT=/opt/etc/init.d/S98theonebot
+    CONF="$BASE_DIR/config.env"
 
-ARCHIVE="the-one-bot-${VERSION}-linux-${ARCH}.tar.gz"
-BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
-mkdir -p "$TMP_DIR"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --repo)    REPO="$2"; shift 2 ;;
+            --version) VERSION="$2"; shift 2 ;;
+            *) echo "Unknown argument: $1" >&2; exit 2 ;;
+        esac
+    done
 
-echo "Downloading $ARCHIVE..."
-download "${BASE_URL}/${ARCHIVE}" "$TMP_DIR/$ARCHIVE"
-
-if command -v sha256sum >/dev/null 2>&1; then
-    echo "Verifying checksum..."
-    download "${BASE_URL}/checksums.txt" "$TMP_DIR/checksums.txt"
-    _expected=$(awk -v f="$ARCHIVE" '$2==f {print $1}' "$TMP_DIR/checksums.txt")
-    _actual=$(sha256sum "$TMP_DIR/$ARCHIVE" | awk '{print $1}')
-    if [ -n "$_expected" ] && [ "$_expected" != "$_actual" ]; then
-        echo "Checksum mismatch! expected=$_expected actual=$_actual" >&2
+    if [ "$(id -u)" != "0" ]; then
+        echo "Run as root." >&2
         exit 1
     fi
-    echo "Checksum OK."
-fi
+    if [ ! -x /bin/ndmc ]; then
+        echo "/bin/ndmc not found. This installer targets compatible Entware routers." >&2
+        exit 1
+    fi
 
-tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"
+    ARCH=$(detect_arch)
+    echo "Detected architecture: $ARCH"
 
-if [ -x "$INIT_SCRIPT" ]; then
-    "$INIT_SCRIPT" stop >/dev/null 2>&1 || true
-fi
+    mkdir -p "$TMP_DIR"
 
-mkdir -p "$BASE_DIR/data" /opt/etc/init.d /opt/var/log
-cp -f "$TMP_DIR/the-one-bot" "$BASE_DIR/the-one-bot"
-cp -f "$TMP_DIR/uninstall.sh" "$BASE_DIR/uninstall.sh"
-cp -f "$TMP_DIR/config.example.env" "$BASE_DIR/config.example.env"
-cp -f "$TMP_DIR/S98theonebot" "$INIT_SCRIPT"
-chmod +x "$BASE_DIR/the-one-bot" "$BASE_DIR/uninstall.sh" "$INIT_SCRIPT"
+    if [ "$VERSION" = "latest" ]; then
+        echo "Resolving latest release from github.com/$REPO..."
+        download "https://api.github.com/repos/$REPO/releases/latest" "$TMP_DIR/release.json"
+        VERSION=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$TMP_DIR/release.json" | head -1)
+        [ -n "$VERSION" ] || { echo "Failed to determine latest release tag." >&2; exit 1; }
+    fi
 
-if [ ! -f "$CONF" ]; then
-    echo ""
-    echo "=== Initial configuration ==="
-    printf "Telegram Bot Token: "
-    read -r _token
-    printf "Telegram Chat ID: "
-    read -r _chat_id
-    printf "Optional HTTP/HTTPS proxy URL (Enter to skip): "
-    read -r _proxy
-    cat > "$CONF" <<EOF
+    ARCHIVE="the-one-bot-${VERSION}-linux-${ARCH}.tar.gz"
+    BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+
+    echo "Downloading $ARCHIVE..."
+    download "${BASE_URL}/${ARCHIVE}" "$TMP_DIR/$ARCHIVE"
+
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo "Verifying checksum..."
+        download "${BASE_URL}/checksums.txt" "$TMP_DIR/checksums.txt"
+        _expected=$(awk -v f="$ARCHIVE" '$2==f {print $1}' "$TMP_DIR/checksums.txt")
+        _actual=$(sha256sum "$TMP_DIR/$ARCHIVE" | awk '{print $1}')
+        if [ -n "$_expected" ] && [ "$_expected" != "$_actual" ]; then
+            echo "Checksum mismatch! expected=$_expected actual=$_actual" >&2
+            exit 1
+        fi
+        echo "Checksum OK."
+    fi
+
+    tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"
+
+    if [ -x "$INIT_SCRIPT" ]; then
+        "$INIT_SCRIPT" stop >/dev/null 2>&1 || true
+    fi
+
+    mkdir -p "$BASE_DIR/data" /opt/etc/init.d /opt/var/log
+    cp -f "$TMP_DIR/the-one-bot" "$BASE_DIR/the-one-bot"
+    cp -f "$TMP_DIR/uninstall.sh" "$BASE_DIR/uninstall.sh"
+    cp -f "$TMP_DIR/config.example.env" "$BASE_DIR/config.example.env"
+    cp -f "$TMP_DIR/S98theonebot" "$INIT_SCRIPT"
+    chmod +x "$BASE_DIR/the-one-bot" "$BASE_DIR/uninstall.sh" "$INIT_SCRIPT"
+
+    if [ ! -f "$CONF" ]; then
+        _token="${TG_BOT_TOKEN:-}"
+        _chat_id="${TG_CHAT_ID:-}"
+        _proxy="${TG_PROXY:-}"
+
+        if [ -z "$_token" ] || [ -z "$_chat_id" ]; then
+            if [ ! -r /dev/tty ]; then
+                echo "No TTY available. Pass TG_BOT_TOKEN and TG_CHAT_ID via environment variables." >&2
+                exit 1
+            fi
+            echo ""
+            echo "=== Initial configuration ==="
+            [ -n "$_token" ] || prompt_read "Telegram Bot Token: " _token
+            [ -n "$_chat_id" ] || prompt_read "Telegram Chat ID: " _chat_id
+            if [ -z "${TG_PROXY+x}" ]; then
+                prompt_read "Optional HTTP/HTTPS proxy URL (Enter to skip): " _proxy
+            fi
+        fi
+
+        if [ -z "$_token" ] || [ -z "$_chat_id" ]; then
+            echo "TG_BOT_TOKEN and TG_CHAT_ID are required." >&2
+            exit 1
+        fi
+
+        cat > "$CONF" <<EOF
 TG_BOT_TOKEN='${_token}'
 TG_CHAT_ID='${_chat_id}'
 DISABLE_IPV6=true
@@ -139,16 +175,21 @@ NET_NOTIFY=true
 NET_HISTORY_LIMIT=100
 ENABLED_MODULES=system,netwatch
 EOF
-    chmod 600 "$CONF"
-fi
+        chmod 600 "$CONF"
+    else
+        echo "Keeping existing config: $CONF"
+    fi
 
-echo "Testing Telegram connection..."
-if ! "$BASE_DIR/the-one-bot" -config "$CONF" check; then
-    echo "Warning: Telegram check failed. Edit $CONF and run: $INIT_SCRIPT start" >&2
-    exit 1
-fi
+    echo "Testing Telegram connection..."
+    if ! "$BASE_DIR/the-one-bot" -config "$CONF" check; then
+        echo "Warning: Telegram check failed. Edit $CONF and run: $INIT_SCRIPT start" >&2
+        exit 1
+    fi
 
-"$INIT_SCRIPT" start
-echo ""
-echo "Installed The One Bot $VERSION in $BASE_DIR"
-echo "Uninstall anytime: sh $BASE_DIR/uninstall.sh"
+    "$INIT_SCRIPT" start
+    echo ""
+    echo "Installed The One Bot $VERSION in $BASE_DIR"
+    echo "Uninstall anytime: sh $BASE_DIR/uninstall.sh"
+}
+
+main "$@"

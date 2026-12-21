@@ -40,12 +40,32 @@ scripts/uninstall.sh             — полное удаление
 .github/workflows/release.yml    — автосборка для mipsle/mips/arm64/armv7/amd64
 ```
 
-## Установка на роутер
+## Установка и обновление
+
+Выполни в терминале роутера:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/vldslvshvchk/The-One-Bot/main/scripts/install.sh -o /tmp/install.sh
-sh /tmp/install.sh
+opkg update && opkg install curl ca-certificates && curl -fsSL https://vldslvshvchk.github.io/The-One-Bot/install.sh | sh
 ```
+
+Установщик обёрнут в `main()` (не запустится при обрыве загрузки), читает ввод напрямую из `/dev/tty`, проверяет контрольную сумму `sha256` и при повторном запуске обновляет бинарник с сохранением `config.env`.
+
+<details>
+<summary>Альтернативные способы установки</summary>
+
+**Скачать и запустить вручную:**
+```sh
+curl -fsSL https://raw.githubusercontent.com/vldslvshvchk/The-One-Bot/main/scripts/install.sh -o /tmp/install.sh && sh /tmp/install.sh
+```
+
+**Без вопросов (через переменные окружения):**
+```sh
+TG_BOT_TOKEN='123:abc' TG_CHAT_ID='123456789' sh -c 'curl -fsSL https://vldslvshvchk.github.io/The-One-Bot/install.sh | sh'
+```
+
+*(Опционально можно добавить `TG_PROXY='http://127.0.0.1:8080'`.)*
+
+</details>
 
 ### Управление службой
 

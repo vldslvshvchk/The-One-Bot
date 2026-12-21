@@ -13,12 +13,19 @@ import (
 
 // Bot coordinates Telegram polling, authorization, menu rendering, and modules.
 type Bot struct {
-	tg        *telegram.Client
-	chatID    int64
-	version   string
-	modules   []Module
-	modByName map[string]Module
-	modByCmd  map[string]Module
+	tg            *telegram.Client
+	chatID        int64
+	version       string
+	modules       []Module
+	modByName     map[string]Module
+	modByCmd      map[string]Module
+	selectRouteFn func(context.Context) (string, error)
+}
+
+// SetRouteSelector registers a callback invoked on startup and after repeated
+// polling failures to automatically choose a working outbound route.
+func (b *Bot) SetRouteSelector(fn func(context.Context) (string, error)) {
+	b.selectRouteFn = fn
 }
 
 // New constructs a Bot instance.
@@ -49,11 +56,20 @@ func (b *Bot) Send(ctx context.Context, text string, kb *telegram.InlineKeyboard
 // Run starts module background workers and runs the Telegram long-polling loop
 // until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) error {
-	me, err := b.tg.GetMe(ctx)
+	var me telegram.User
+	var err error
+	if b.selectRouteFn != nil {
+		if label, selErr := b.selectRouteFn(ctx); selErr != nil {
+			log.Printf("warning: initial route selection failed: %v", selErr)
+		} else {
+			log.Printf("selected Telegram route: %s", label)
+		}
+	}
+	me, err = b.tg.GetMe(ctx)
 	if err != nil {
 		return fmt.Errorf("telegram getMe failed: %w", err)
 	}
-	log.Printf("connected as @%s (id=%d), version=%s", me.Username, me.ID, b.version)
+	log.Printf("connected as @%s (id=%d), route=%s, version=%s", me.Username, me.ID, b.tg.RouteLabel(), b.version)
 
 	cmds := []telegram.BotCommand{
 		{Command: "start", Description: "Главное меню"},
@@ -78,6 +94,7 @@ func (b *Bot) Run(ctx context.Context) error {
 
 	var offset int64
 	backoff := 2 * time.Second
+	failures := 0
 
 	for {
 		if ctx.Err() != nil {
@@ -90,7 +107,18 @@ func (b *Bot) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			log.Printf("getUpdates error: %v (retry in %s)", err, backoff)
+			failures++
+			log.Printf("getUpdates error (%d): %v (route=%s, retry in %s)", failures, err, b.tg.RouteLabel(), backoff)
+			if failures >= 3 && b.selectRouteFn != nil {
+				if label, selErr := b.selectRouteFn(ctx); selErr != nil {
+					log.Printf("route re-selection failed: %v", selErr)
+				} else {
+					log.Printf("switched Telegram route: %s", label)
+					failures = 0
+					backoff = 2 * time.Second
+					continue
+				}
+			}
 			select {
 			case <-time.After(backoff):
 			case <-ctx.Done():
@@ -104,6 +132,7 @@ func (b *Bot) Run(ctx context.Context) error {
 			}
 			continue
 		}
+		failures = 0
 		backoff = 2 * time.Second
 
 		for _, u := range updates {

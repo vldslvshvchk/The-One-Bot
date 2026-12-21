@@ -7,6 +7,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/netroute"
 )
 
 // Config holds all runtime settings for The One Bot.
@@ -15,6 +17,9 @@ type Config struct {
 	ChatID             int64
 	DisableIPv6        bool
 	ProxyURL           string
+	RouteMode          netroute.Mode
+	FWMark             uint32
+	Interfaces         []string
 	APIURL             string
 	NDMCPath           string
 	DataDir            string
@@ -72,10 +77,22 @@ func Load(path string) (Config, error) {
 		return def
 	}
 
+	mode, err := netroute.ParseMode(get("TG_ROUTE_MODE", "auto"))
+	if err != nil {
+		return Config{}, err
+	}
+	mark, err := netroute.ParseMark(get("TG_FWMARK", ""))
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		BotToken:           get("TG_BOT_TOKEN", ""),
 		DisableIPv6:        parseBool(get("DISABLE_IPV6", "true"), true),
 		ProxyURL:           get("TG_PROXY", ""),
+		RouteMode:          mode,
+		FWMark:             mark,
+		Interfaces:         parseList(get("TG_INTERFACES", "")),
 		APIURL:             strings.TrimRight(get("TG_API_URL", "https://api.telegram.org"), "/"),
 		NDMCPath:           get("NDMC_PATH", "/bin/ndmc"),
 		DataDir:            get("DATA_DIR", "/opt/the-one-bot/data"),

@@ -13,6 +13,9 @@ func TestLoadAndValidate(t *testing.T) {
 TG_BOT_TOKEN='123:abc'
 TG_CHAT_ID="42"
 DISABLE_IPV6=false
+TG_ROUTE_MODE=auto
+TG_FWMARK=0xffffaaa
+TG_INTERFACES=nwg3, opkgtun0
 NET_POLL_INTERVAL=5
 ENABLED_MODULES=system, netwatch
 `
@@ -35,6 +38,9 @@ ENABLED_MODULES=system, netwatch
 	}
 	if cfg.DisableIPv6 {
 		t.Fatalf("expected DisableIPv6=false")
+	}
+	if cfg.RouteMode != "auto" || cfg.FWMark != 0xffffaaa || len(cfg.Interfaces) != 2 {
+		t.Fatalf("unexpected routing config: mode=%q mark=%x ifaces=%v", cfg.RouteMode, cfg.FWMark, cfg.Interfaces)
 	}
 	if cfg.NetPollInterval != 10 {
 		t.Fatalf("expected clamped NetPollInterval=10, got %d", cfg.NetPollInterval)

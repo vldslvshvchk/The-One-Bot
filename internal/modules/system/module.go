@@ -14,8 +14,9 @@ import (
 
 // Module implements the /sys monitoring and reboot module.
 type Module struct {
-	ndmc     *ndmc.Client
-	diskPath string
+	ndmc      *ndmc.Client
+	diskPath  string
+	routeInfo func() string
 }
 
 // New creates a System module instance.
@@ -27,6 +28,11 @@ func New(client *ndmc.Client, diskPath string) *Module {
 		ndmc:     client,
 		diskPath: diskPath,
 	}
+}
+
+// SetRouteInfo registers a callback returning the active Telegram connection route.
+func (m *Module) SetRouteInfo(fn func() string) {
+	m.routeInfo = fn
 }
 
 func (m *Module) Name() string  { return "system" }
@@ -133,6 +139,11 @@ func (m *Module) renderCard(ctx context.Context) string {
 		pct := int(used * 100 / total)
 		fmt.Fprintf(&sb, "💾 %s: <b>%s / %s</b> (%d%%) %s\n",
 			html.EscapeString(m.diskPath), formatBytes(used), formatBytes(total), pct, bar(pct))
+	}
+	if m.routeInfo != nil {
+		if label := m.routeInfo(); label != "" {
+			fmt.Fprintf(&sb, "🌐 Telegram: <code>%s</code>\n", html.EscapeString(label))
+		}
 	}
 
 	fmt.Fprintf(&sb, "\n<i>Обновлено: %s</i>", time.Now().Format("15:04:05"))

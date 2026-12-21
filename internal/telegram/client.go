@@ -11,14 +11,22 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/netroute"
 )
 
 // Client is a minimal zero-dependency Telegram Bot API client.
 type Client struct {
-	token   string
-	apiBase string
-	http    *http.Client
+	token     string
+	apiBase   string
+	hasProxy  bool
+	transport *http.Transport
+	http      *http.Client
+
+	mu    sync.RWMutex
+	route netroute.Route
 }
 
 // Options configures a Telegram client.
@@ -49,6 +57,12 @@ func New(opts Options) (*Client, error) {
 		KeepAlive: 30 * time.Second,
 	}
 
+	c := &Client{
+		token:   opts.Token,
+		apiBase: apiBase,
+		route:   netroute.Direct(),
+	}
+
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		MaxIdleConns:          4,
@@ -59,7 +73,7 @@ func New(opts Options) (*Client, error) {
 			if opts.DisableIPv6 && network == "tcp" {
 				network = "tcp4"
 			}
-			return dialer.DialContext(ctx, network, addr)
+			return netroute.DialContext(ctx, dialer, c.CurrentRoute(), network, addr)
 		},
 	}
 
@@ -69,16 +83,45 @@ func New(opts Options) (*Client, error) {
 			return nil, fmt.Errorf("invalid TG_PROXY %q: %w", opts.ProxyURL, err)
 		}
 		transport.Proxy = http.ProxyURL(u)
+		c.hasProxy = true
 	}
 
-	return &Client{
-		token:   opts.Token,
-		apiBase: apiBase,
-		http: &http.Client{
-			Transport: transport,
-			Timeout:   timeout,
-		},
-	}, nil
+	c.transport = transport
+	c.http = &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+	}
+
+	return c, nil
+}
+
+// HasProxy reports whether an explicit HTTP/HTTPS proxy URL is configured.
+func (c *Client) HasProxy() bool {
+	return c.hasProxy
+}
+
+// SetRoute switches the per-socket outbound route (SO_MARK / SO_BINDTODEVICE)
+// for subsequent connections and drops idle pooled connections.
+func (c *Client) SetRoute(r netroute.Route) {
+	c.mu.Lock()
+	c.route = r
+	c.mu.Unlock()
+	c.transport.CloseIdleConnections()
+}
+
+// CurrentRoute returns the currently active outbound route.
+func (c *Client) CurrentRoute() netroute.Route {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.route
+}
+
+// RouteLabel returns a display string for the active connection path.
+func (c *Client) RouteLabel() string {
+	if c.hasProxy {
+		return "proxy"
+	}
+	return c.CurrentRoute().Label()
 }
 
 // User represents a Telegram user or bot.

@@ -138,6 +138,14 @@ func run(configPath string) error {
 
 	ndmcClient := ndmc.New(cfg.NDMCPath)
 
+	tzCtx, tzCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	loc, tzSrc := ndmcClient.DetectLocation(tzCtx)
+	tzCancel()
+	if loc != nil {
+		time.Local = loc
+	}
+	log.Printf("timezone: %s (source=%s)", time.Now().Format("MST -07:00"), tzSrc)
+
 	var modules []bot.Module
 	if cfg.HasModule("system") {
 		sysMod := system.New(ndmcClient, cfg.DiskPath)

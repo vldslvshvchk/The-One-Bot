@@ -540,7 +540,7 @@ func (m *Module) renderDevice(ctx context.Context, mac string) (string, *telegra
 	}
 
 	if hasStored && !stored.LastSeen.IsZero() {
-		fmt.Fprintf(&sb, "Последняя активность: %s\n", stored.LastSeen.Format("02.01 15:04:05"))
+		fmt.Fprintf(&sb, "Последняя активность: %s\n", stored.LastSeen.Local().Format("02.01 15:04:05"))
 	}
 
 	access := "permit"
@@ -595,7 +595,7 @@ func (m *Module) renderHistory() (string, *telegram.InlineKeyboard) {
 				label = "новое устройство"
 			}
 			fmt.Fprintf(&sb, "%s <code>%s</code> <b>%s</b> — %s\n",
-				icon, ev.Time.Format("02.01 15:04"), html.EscapeString(ev.Name), label)
+				icon, ev.Time.Local().Format("02.01 15:04"), html.EscapeString(ev.Name), label)
 		}
 	}
 
@@ -627,7 +627,7 @@ func formatEvent(ev Event) string {
 		fmt.Fprintf(&sb, "IP: <code>%s</code>\n", html.EscapeString(ev.IP))
 	}
 	fmt.Fprintf(&sb, "MAC: <code>%s</code>\n", html.EscapeString(ev.MAC))
-	fmt.Fprintf(&sb, "Время: %s", ev.Time.Format("15:04:05"))
+	fmt.Fprintf(&sb, "Время: %s", ev.Time.Local().Format("15:04:05"))
 	return sb.String()
 }
 

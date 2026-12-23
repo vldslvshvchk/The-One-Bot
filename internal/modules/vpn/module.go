@@ -388,7 +388,7 @@ func formatAlert(iface ndmc.Interface, up bool, ts time.Time) string {
 	if up && iface.Address != "" {
 		fmt.Fprintf(&sb, "IP: <code>%s</code>\n", html.EscapeString(iface.Address))
 	}
-	fmt.Fprintf(&sb, "Время: %s", ts.Format("15:04:05"))
+	fmt.Fprintf(&sb, "Время: %s", ts.Local().Format("15:04:05"))
 	return sb.String()
 }
 

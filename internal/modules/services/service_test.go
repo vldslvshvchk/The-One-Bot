@@ -46,4 +46,16 @@ func TestDefaultServicesHasHydraRoute(t *testing.T) {
 	if len(defs) == 0 || defs[0].ID != "hydraroute" {
 		t.Fatalf("expected hydraroute in default services, got %+v", defs)
 	}
+	if defs[0].InstallCmd == "" {
+		t.Fatal("expected InstallCmd for hydraroute")
+	}
+}
+
+func TestTailOutput(t *testing.T) {
+	if got := tailOutput("short", 20); got != "short" {
+		t.Fatalf("unexpected short tail: %q", got)
+	}
+	if got := tailOutput("abcdefghij", 5); got != "…ghij" {
+		t.Fatalf("unexpected truncated tail: %q", got)
+	}
 }

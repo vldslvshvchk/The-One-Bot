@@ -6,6 +6,7 @@ import (
 	"html"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
@@ -14,8 +15,10 @@ import (
 
 // Module implements the /services tab for monitoring and restarting external services.
 type Module struct {
-	defs     []ServiceDef
-	defByID  map[string]ServiceDef
+	defs       []ServiceDef
+	defByID    map[string]ServiceDef
+	mu         sync.Mutex
+	installing map[string]bool
 }
 
 // New creates an external services module with the provided service definitions.
@@ -28,8 +31,9 @@ func New(defs []ServiceDef) *Module {
 		byID[d.ID] = d
 	}
 	return &Module{
-		defs:    defs,
-		defByID: byID,
+		defs:       defs,
+		defByID:    byID,
+		installing: make(map[string]bool),
 	}
 }
 
@@ -80,6 +84,66 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		time.Sleep(1500 * time.Millisecond)
 		text, kb := m.renderService(ctx, def)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: def.Name + " перезапущен"}, nil
+
+	case strings.HasPrefix(action, "install_ask:"):
+		id := strings.TrimPrefix(action, "install_ask:")
+		def, ok := m.defByID[id]
+		if !ok || def.InstallCmd == "" {
+			return bot.CallbackResult{}, fmt.Errorf("установка недоступна")
+		}
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "📥 <b>Установка %s</b>\n\n", html.EscapeString(def.Name))
+		if def.InstallNote != "" {
+			sb.WriteString(html.EscapeString(def.InstallNote) + "\n\n")
+		}
+		fmt.Fprintf(&sb, "Будет выполнена команда:\n<code>%s</code>\n\nПродолжить?", html.EscapeString(def.InstallCmd))
+		kb := &telegram.InlineKeyboard{
+			InlineKeyboard: [][]telegram.InlineButton{
+				{
+					{Text: "✅ Да, установить", CallbackData: "services:install_yes:" + def.ID},
+					{Text: "✖️ Отмена", CallbackData: "services:show:" + def.ID},
+				},
+			},
+		}
+		return bot.CallbackResult{Text: sb.String(), Keyboard: kb}, nil
+
+	case strings.HasPrefix(action, "install_yes:"):
+		id := strings.TrimPrefix(action, "install_yes:")
+		def, ok := m.defByID[id]
+		if !ok || def.InstallCmd == "" {
+			return bot.CallbackResult{}, fmt.Errorf("установка недоступна")
+		}
+		m.mu.Lock()
+		if m.installing[id] {
+			m.mu.Unlock()
+			return bot.CallbackResult{Toast: "Установка уже выполняется", Alert: true}, nil
+		}
+		m.installing[id] = true
+		m.mu.Unlock()
+		defer func() {
+			m.mu.Lock()
+			delete(m.installing, id)
+			m.mu.Unlock()
+		}()
+
+		out, err := Install(def)
+		if err != nil {
+			msg := fmt.Sprintf("❌ <b>Не удалось установить %s</b>\n\n<code>%s</code>",
+				html.EscapeString(def.Name), html.EscapeString(err.Error()))
+			if out != "" {
+				msg += "\n\n<pre>" + html.EscapeString(out) + "</pre>"
+			}
+			kb := &telegram.InlineKeyboard{
+				InlineKeyboard: [][]telegram.InlineButton{
+					{{Text: "⬅️ Назад", CallbackData: "services:show:" + def.ID}},
+				},
+			}
+			return bot.CallbackResult{Text: msg, Keyboard: kb, Toast: "Ошибка установки", Alert: true}, nil
+		}
+
+		time.Sleep(1500 * time.Millisecond)
+		text, kb := m.renderService(ctx, def)
+		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: def.Name + " установлен"}, nil
 
 	default:
 		return bot.CallbackResult{Toast: "Неизвестное действие"}, nil
@@ -145,6 +209,10 @@ func (m *Module) renderService(ctx context.Context, def ServiceDef) (string, *te
 	if st.Installed {
 		rows = append(rows, []telegram.InlineButton{
 			{Text: "🔄 Перезапустить", CallbackData: "services:restart:" + def.ID},
+		})
+	} else if def.InstallCmd != "" {
+		rows = append(rows, []telegram.InlineButton{
+			{Text: "📥 Установить " + def.Name, CallbackData: "services:install_ask:" + def.ID},
 		})
 	}
 	rows = append(rows, []telegram.InlineButton{

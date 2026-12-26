@@ -22,14 +22,16 @@ type CompanionDef struct {
 
 // ServiceDef declaratively describes an external Entware service.
 type ServiceDef struct {
-	ID         string
-	Name       string
-	Binary     string
-	ProcName   string
-	InitScript string
-	AltCLI     string
-	VersionArg string
-	Companions []CompanionDef
+	ID          string
+	Name        string
+	Binary      string
+	ProcName    string
+	InitScript  string
+	AltCLI      string
+	VersionArg  string
+	InstallCmd  string
+	InstallNote string
+	Companions  []CompanionDef
 }
 
 // CompanionStatus holds runtime state of a companion daemon.
@@ -59,9 +61,11 @@ func DefaultServices() []ServiceDef {
 			Name:       "HydraRoute Neo",
 			Binary:     "/opt/bin/hrneo",
 			ProcName:   "hrneo",
-			InitScript: "/opt/etc/init.d/S99hrneo",
-			AltCLI:     "/opt/bin/neo",
-			VersionArg: "--version",
+			InitScript:  "/opt/etc/init.d/S99hrneo",
+			AltCLI:      "/opt/bin/neo",
+			VersionArg:  "--version",
+			InstallCmd:  `opkg update && opkg install curl ca-certificates && curl -fsSL "https://git.zerrolabs.org/Ground-Zerro/release/pages/keenetic/install-neo.sh" | sh`,
+			InstallNote: "Для работы HydraRoute Neo требуется системный компонент роутера «Xtables-addons для Netfilter». Вместе с сервисом будет установлен веб-интерфейс HRweb (порт 2000).",
 			Companions: []CompanionDef{
 				{
 					Name:       "HRweb",
@@ -184,6 +188,34 @@ func Restart(def ServiceDef) (string, error) {
 
 	err := cmd.Run()
 	return strings.TrimSpace(out.String()), err
+}
+
+// Install runs the service's configured InstallCmd inside a detached 3-minute timeout.
+func Install(def ServiceDef) (string, error) {
+	if def.InstallCmd == "" {
+		return "", fmt.Errorf("автоустановка для %s не настроена", def.Name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", def.InstallCmd)
+	cmd.Env = envWithoutLDLibraryPath()
+
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+
+	err := cmd.Run()
+	return tailOutput(out.String(), 400), err
+}
+
+func tailOutput(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return "…" + string(r[len(r)-maxRunes+1:])
 }
 
 func readVersion(ctx context.Context, bin, arg string) string {

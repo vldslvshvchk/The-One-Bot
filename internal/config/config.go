@@ -31,6 +31,7 @@ type Config struct {
 	VPNEnabled          bool
 	VPNPollInterval     int
 	VPNDebounce         int
+	ServicesEnabled     bool
 	UpdateEnabled       bool
 	UpdateRepo          string
 	UpdateCheckInterval int
@@ -110,6 +111,7 @@ func Load(path string) (Config, error) {
 		VPNEnabled:          parseBool(get("VPN_ENABLED", "true"), true),
 		VPNPollInterval:     parseInt(get("VPN_POLL_INTERVAL", "15"), 15),
 		VPNDebounce:         parseInt(get("VPN_DEBOUNCE", "15"), 15),
+		ServicesEnabled:     parseBool(get("SERVICES_ENABLED", "true"), true),
 		UpdateEnabled:       parseBool(get("UPDATE_ENABLED", "true"), true),
 		UpdateRepo:          get("UPDATE_REPO", "vldslvshvchk/The-One-Bot"),
 		UpdateCheckInterval: parseInt(get("UPDATE_CHECK_INTERVAL", "6"), 6),

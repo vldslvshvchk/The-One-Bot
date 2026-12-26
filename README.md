@@ -21,6 +21,8 @@
   - Список обнаруженных VPN-интерфейсов (`Wireguard*`, `OpenVPN*`, `OpkgTun*`, `L2TP*`, `PPTP*`, `SSTP*`, `IKE*`/`IPsec*` и др.) со статусом и IP
   - Выборочное включение уведомлений о подключении/отключении для нужных интерфейсов (с debounce)
   - Кнопки **Включить**, **Выключить** и **Переподключить** (автоматически `down` → пауза 2 сек → `up`)
+- **🧩 Внешние сервисы (`/services`)**
+  - Статус и перезапуск сторонних служб Entware (пока добавлен **HydraRoute Neo**, включая статус связанных служб `HRweb` и `HRdns`, версию и PID)
 - **⬆️ Обновление (`/update`)**
   - Автоматическая проверка новых релизов на GitHub (по умолчанию раз в 6 часов) с уведомлением и кнопкой «Обновить»
   - Ручная проверка через `/update`
@@ -58,6 +60,7 @@ internal/bot/                    — интерфейс Module, роутер к�
 internal/modules/system/         — модуль /sys
 internal/modules/netwatch/       — модуль /net + JSON-хранилище
 internal/modules/vpn/            — модуль /vpn (статус, уведомления, вкл/выкл/переподключение)
+internal/modules/services/       — модуль /services (внешние сервисы, HydraRoute Neo)
 internal/modules/updater/        — автообновление /update (проверка sha256 + перезапуск)
 scripts/S98theonebot             — init-скрипт Entware
 scripts/install.sh               — установщик из GitHub Releases с проверкой sha256

@@ -14,6 +14,7 @@ import (
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
 	"github.com/vldslvshvchk/The-One-Bot/internal/config"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/netwatch"
+	"github.com/vldslvshvchk/The-One-Bot/internal/modules/services"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/system"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/updater"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/vpn"
@@ -175,6 +176,9 @@ func run(configPath string) error {
 			return fmt.Errorf("init vpn: %w", err)
 		}
 		modules = append(modules, vm)
+	}
+	if cfg.ServicesEnabled {
+		modules = append(modules, services.New(services.DefaultServices()))
 	}
 	if cfg.UpdateEnabled {
 		up, err := updater.New(updater.Config{

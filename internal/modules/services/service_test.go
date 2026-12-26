@@ -1,0 +1,49 @@
+package services
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func TestFindPIDsInDir(t *testing.T) {
+	dir := t.TempDir()
+
+	writeProc := func(pid, comm string) {
+		p := filepath.Join(dir, pid)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "comm"), []byte(comm+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeProc("120", "hrneo")
+	writeProc("45", "hrneo")
+	writeProc("300", "hrweb")
+	writeProc("self", "hrneo")
+
+	got := findPIDsInDir(dir, "hrneo")
+	want := []int{45, 120}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("findPIDsInDir() = %v, want %v", got, want)
+	}
+}
+
+func TestParseVersionOutput(t *testing.T) {
+	if got := parseVersionOutput("hrneo v3.24.0-1\nextra line"); got != "hrneo v3.24.0-1" {
+		t.Fatalf("unexpected version: %q", got)
+	}
+	if got := parseVersionOutput("   \n"); got != "" {
+		t.Fatalf("expected empty version, got %q", got)
+	}
+}
+
+func TestDefaultServicesHasHydraRoute(t *testing.T) {
+	defs := DefaultServices()
+	if len(defs) == 0 || defs[0].ID != "hydraroute" {
+		t.Fatalf("expected hydraroute in default services, got %+v", defs)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"log"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 type Module struct {
 	ndmc      *ndmc.Client
 	diskPath  string
+	state     *State
 	routeInfo func() string
 }
 
@@ -27,6 +29,14 @@ func New(client *ndmc.Client, diskPath string) *Module {
 	return &Module{
 		ndmc:     client,
 		diskPath: diskPath,
+		state:    &State{},
+	}
+}
+
+// SetState attaches persistent storage used for reboot detection and alert preferences.
+func (m *Module) SetState(s *State) {
+	if s != nil {
+		m.state = s
 	}
 }
 
@@ -43,7 +53,75 @@ func (m *Module) Commands() []bot.Command {
 	}
 }
 
-func (m *Module) Start(_ context.Context, _ bot.Notifier) {}
+func (m *Module) Start(ctx context.Context, notifier bot.Notifier) {
+	go m.checkAndNotifyReboot(ctx, notifier, readBootID())
+}
+
+func (m *Module) checkAndNotifyReboot(ctx context.Context, notifier bot.Notifier, bootID string) {
+	if m.state == nil || bootID == "" {
+		return
+	}
+	shouldNotify, err := m.state.CheckBootID(bootID)
+	if err != nil {
+		log.Printf("system state save failed: %v", err)
+	}
+	if !shouldNotify || notifier == nil {
+		return
+	}
+
+	text := m.renderRebootAlert(ctx)
+	kb := &telegram.InlineKeyboard{
+		InlineKeyboard: [][]telegram.InlineButton{
+			{{Text: "🖥 Открыть систему", CallbackData: "open:system"}},
+		},
+	}
+
+	// Retry briefly in case the router's uplink/VPN is still settling after boot.
+	delays := []time.Duration{0, 5 * time.Second, 10 * time.Second, 20 * time.Second}
+	for _, d := range delays {
+		if d > 0 {
+			select {
+			case <-time.After(d):
+			case <-ctx.Done():
+				return
+			}
+		}
+		if err := notifier.Send(ctx, text, kb); err == nil {
+			if saveErr := m.state.MarkBootID(bootID); saveErr != nil {
+				log.Printf("system mark boot_id failed: %v", saveErr)
+			}
+			return
+		} else {
+			log.Printf("system reboot notify failed: %v", err)
+		}
+	}
+}
+
+func (m *Module) renderRebootAlert(ctx context.Context) string {
+	ver := m.ndmc.ReadVersionInfo(ctx)
+	stats := m.ndmc.ReadSystemStats(ctx)
+
+	var sb strings.Builder
+	sb.WriteString("🔁 <b>Роутер перезагрузился</b>\n\n")
+	if ver.Model != "" || ver.HWID != "" {
+		var parts []string
+		if ver.Model != "" {
+			parts = append(parts, fmt.Sprintf("<b>%s</b>", html.EscapeString(ver.Model)))
+		}
+		if ver.HWID != "" {
+			parts = append(parts, fmt.Sprintf("<code>%s</code>", html.EscapeString(ver.HWID)))
+		}
+		sb.WriteString(strings.Join(parts, " • ") + "\n")
+	}
+	if ver.Firmware != "" {
+		fmt.Fprintf(&sb, "Прошивка: <code>%s</code>\n", html.EscapeString(ver.Firmware))
+	}
+	if stats.UptimeSec > 0 {
+		fmt.Fprintf(&sb, "Аптайм: %s\n", formatDuration(int64(stats.UptimeSec)))
+	}
+	fmt.Fprintf(&sb, "Время: %s", time.Now().Local().Format("02.01 15:04:05"))
+	return sb.String()
+}
 
 func (m *Module) HandleCommand(ctx context.Context, _, _ string) (string, *telegram.InlineKeyboard, error) {
 	return m.renderCard(ctx), m.mainKeyboard(), nil
@@ -68,6 +146,24 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 					},
 				},
 			},
+		}, nil
+	case "reboot_notify_off":
+		if err := m.state.SetRebootNotify(false); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		return bot.CallbackResult{
+			Text:     m.renderCard(ctx),
+			Keyboard: m.mainKeyboard(),
+			Toast:    "Уведомление о перезагрузке выключено",
+		}, nil
+	case "reboot_notify_on":
+		if err := m.state.SetRebootNotify(true); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		return bot.CallbackResult{
+			Text:     m.renderCard(ctx),
+			Keyboard: m.mainKeyboard(),
+			Toast:    "Уведомление о перезагрузке включено",
 		}, nil
 	case "reboot_yes":
 		if err := m.ndmc.Reboot(ctx); err != nil {
@@ -145,18 +241,28 @@ func (m *Module) renderCard(ctx context.Context) string {
 			fmt.Fprintf(&sb, "🌐 Telegram: <code>%s</code>\n", html.EscapeString(label))
 		}
 	}
+	if m.state.RebootNotifyEnabled() {
+		sb.WriteString("Уведомление о перезагрузке: 🔔 Вкл\n")
+	} else {
+		sb.WriteString("Уведомление о перезагрузке: 🔕 Выкл\n")
+	}
 
 	fmt.Fprintf(&sb, "\n<i>Обновлено: %s</i>", time.Now().Format("15:04:05"))
 	return sb.String()
 }
 
 func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
+	notifyBtn := telegram.InlineButton{Text: "🔕 Выкл уведомление о ребуте", CallbackData: "system:reboot_notify_off"}
+	if !m.state.RebootNotifyEnabled() {
+		notifyBtn = telegram.InlineButton{Text: "🔔 Вкл уведомление о ребуте", CallbackData: "system:reboot_notify_on"}
+	}
 	return &telegram.InlineKeyboard{
 		InlineKeyboard: [][]telegram.InlineButton{
 			{
 				{Text: "🔄 Обновить", CallbackData: "system:refresh"},
 				{Text: "🔁 Перезагрузить", CallbackData: "system:reboot_ask"},
 			},
+			{notifyBtn},
 			{
 				{Text: "⬅️ Главное меню", CallbackData: "menu:home"},
 			},

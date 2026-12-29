@@ -150,6 +150,11 @@ func run(configPath string) error {
 	var modules []bot.Module
 	if cfg.HasModule("system") {
 		sysMod := system.New(ndmcClient, cfg.DiskPath)
+		sysState, err := system.NewState(cfg.DataDir)
+		if err != nil {
+			return fmt.Errorf("init system state: %w", err)
+		}
+		sysMod.SetState(sysState)
 		sysMod.SetRouteInfo(tg.RouteLabel)
 		modules = append(modules, sysMod)
 	}

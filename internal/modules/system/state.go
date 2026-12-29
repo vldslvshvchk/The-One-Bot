@@ -13,6 +13,8 @@ type stateFile struct {
 	LastBootID     string `json:"last_boot_id,omitempty"`
 	RebootNotify   *bool  `json:"reboot_notify,omitempty"`
 	ResourceAlerts *bool  `json:"resource_alerts,omitempty"`
+	TempMaxC       int    `json:"temp_max_c,omitempty"`
+	TempClearC     int    `json:"temp_clear_c,omitempty"`
 }
 
 // State persists the last seen kernel boot_id and reboot notification toggle.
@@ -102,6 +104,74 @@ func (s *State) SetResourceAlerts(enabled bool) error {
 	v := enabled
 	s.data.ResourceAlerts = &v
 	return s.saveLocked()
+}
+
+// AlertConfig returns AlertConfig merged with any user-saved temperature thresholds.
+func (s *State) AlertConfig() AlertConfig {
+	cfg := DefaultAlertConfig()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.TempMaxC >= 40 && s.data.TempMaxC <= 110 {
+		cfg.TempMaxC = float64(s.data.TempMaxC)
+	}
+	if s.data.TempClearC >= 30 && s.data.TempClearC < int(cfg.TempMaxC) {
+		cfg.TempClearC = float64(s.data.TempClearC)
+	} else if cfg.TempClearC >= cfg.TempMaxC {
+		cfg.TempClearC = cfg.TempMaxC - 5
+	}
+	return cfg
+}
+
+// AdjustTempMax shifts the critical temperature threshold by delta°C (clamped 40..110)
+// and keeps TempClearC strictly below TempMaxC.
+func (s *State) AdjustTempMax(delta int) (maxC, clearC int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	curMax := s.data.TempMaxC
+	if curMax < 40 || curMax > 110 {
+		curMax = int(DefaultAlertConfig().TempMaxC)
+	}
+	curClear := s.data.TempClearC
+	if curClear < 30 || curClear >= curMax {
+		curClear = int(DefaultAlertConfig().TempClearC)
+	}
+	curMax += delta
+	if curMax < 40 {
+		curMax = 40
+	}
+	if curMax > 110 {
+		curMax = 110
+	}
+	if curClear >= curMax {
+		curClear = curMax - 1
+	}
+	s.data.TempMaxC = curMax
+	s.data.TempClearC = curClear
+	return curMax, curClear, s.saveLocked()
+}
+
+// AdjustTempClear shifts the recovery temperature threshold by delta°C (clamped 30..TempMaxC-1).
+func (s *State) AdjustTempClear(delta int) (maxC, clearC int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	curMax := s.data.TempMaxC
+	if curMax < 40 || curMax > 110 {
+		curMax = int(DefaultAlertConfig().TempMaxC)
+	}
+	curClear := s.data.TempClearC
+	if curClear < 30 || curClear >= curMax {
+		curClear = int(DefaultAlertConfig().TempClearC)
+	}
+	curClear += delta
+	if curClear < 30 {
+		curClear = 30
+	}
+	if curClear >= curMax {
+		curClear = curMax - 1
+	}
+	s.data.TempMaxC = curMax
+	s.data.TempClearC = curClear
+	return curMax, curClear, s.saveLocked()
 }
 
 // CheckBootID compares currentBootID with the stored boot_id.

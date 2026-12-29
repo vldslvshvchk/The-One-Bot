@@ -58,3 +58,30 @@ func TestStateCheckBootID(t *testing.T) {
 		t.Fatalf("re-enabled same boot_id: notify=%v err=%v, want false, nil", notify, err)
 	}
 }
+
+func TestStateAdjustTempThresholds(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Lower max from 75 down to 68 -> clear (70) must drop below 68.
+	maxC, clearC, err := s.AdjustTempMax(-7)
+	if err != nil || maxC != 68 || clearC != 67 {
+		t.Fatalf("got max=%d clear=%d err=%v, want 68, 67", maxC, clearC, err)
+	}
+
+	// Raising clear above max-1 clamps at max-1 (67).
+	maxC, clearC, err = s.AdjustTempClear(10)
+	if err != nil || maxC != 68 || clearC != 67 {
+		t.Fatalf("got max=%d clear=%d err=%v, want 68, 67", maxC, clearC, err)
+	}
+
+	// Persists across reload.
+	s2, _ := NewState(dir)
+	cfg := s2.AlertConfig()
+	if cfg.TempMaxC != 68 || cfg.TempClearC != 67 {
+		t.Fatalf("unexpected reloaded AlertConfig: %+v", cfg)
+	}
+}

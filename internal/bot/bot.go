@@ -350,7 +350,7 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 
 func (b *Bot) mainMenu() (string, *telegram.InlineKeyboard) {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "🤖 <b>The One Bot</b> <code>%s</code>\n\n", html.EscapeString(b.version))
+	fmt.Fprintf(&sb, "👁 <b>The One Bot</b> <code>%s</code>\n\n", html.EscapeString(b.version))
 	sb.WriteString("Выбери раздел:")
 
 	rows := make([][]telegram.InlineButton, 0, len(b.modules))

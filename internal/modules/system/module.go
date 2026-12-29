@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,7 +82,6 @@ func (m *Module) runResourceMonitor(ctx context.Context, notifier bot.Notifier) 
 	if notifier == nil {
 		return
 	}
-	cfg := DefaultAlertConfig()
 	active := make(map[string]bool)
 
 	ticker := time.NewTicker(2 * time.Minute)
@@ -94,6 +94,7 @@ func (m *Module) runResourceMonitor(ctx context.Context, notifier bot.Notifier) 
 			if !m.state.ResourceAlertsEnabled() {
 				continue
 			}
+			cfg := m.state.AlertConfig()
 			snap := m.collectResourceSnapshot(ctx)
 			events := EvalAlerts(snap, cfg, active)
 			for _, ev := range events {
@@ -264,7 +265,30 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			Keyboard: m.subKeyboard("system:upgradable"),
 			Toast:    "Список обновлён",
 		}, nil
-	case "alerts_toggle":
+	case action == "temp_cfg":
+		text, kb := m.renderTempConfig()
+		return bot.CallbackResult{Text: text, Keyboard: kb}, nil
+	case strings.HasPrefix(action, "tmax:"):
+		delta, err := strconv.Atoi(strings.TrimPrefix(action, "tmax:"))
+		if err != nil {
+			return bot.CallbackResult{}, err
+		}
+		if _, _, err := m.state.AdjustTempMax(delta); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		text, kb := m.renderTempConfig()
+		return bot.CallbackResult{Text: text, Keyboard: kb}, nil
+	case strings.HasPrefix(action, "tclr:"):
+		delta, err := strconv.Atoi(strings.TrimPrefix(action, "tclr:"))
+		if err != nil {
+			return bot.CallbackResult{}, err
+		}
+		if _, _, err := m.state.AdjustTempClear(delta); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		text, kb := m.renderTempConfig()
+		return bot.CallbackResult{Text: text, Keyboard: kb}, nil
+	case action == "alerts_toggle":
 		next := !m.state.ResourceAlertsEnabled()
 		if err := m.state.SetResourceAlerts(next); err != nil {
 			return bot.CallbackResult{}, err
@@ -431,7 +455,8 @@ func (m *Module) renderCard(ctx context.Context) string {
 		sb.WriteString("🔕 <b>Ребут-алерты:</b> Выкл\n")
 	}
 	if m.state.ResourceAlertsEnabled() {
-		sb.WriteString("🚨 <b>Алерты ресурсов:</b> Вкл (≥75°C / &lt;10% RAM/диск)\n")
+		ac := m.state.AlertConfig()
+		fmt.Fprintf(&sb, "🚨 <b>Алерты ресурсов:</b> Вкл (≥%.0f°C / сброс ≤%.0f°C, &lt;10%% RAM/диск)\n", ac.TempMaxC, ac.TempClearC)
 	} else {
 		sb.WriteString("🚨 <b>Алерты ресурсов:</b> Выкл\n")
 	}
@@ -533,6 +558,43 @@ func (m *Module) subKeyboard(refreshCallback string) *telegram.InlineKeyboard {
 	}
 }
 
+func (m *Module) renderTempConfig() (string, *telegram.InlineKeyboard) {
+	ac := m.state.AlertConfig()
+	text := fmt.Sprintf(
+		"🌡 <b>Пороги температуры</b>\n\n"+
+			"Критическая (алерт): <code>≥ %.0f°C</code>\n"+
+			"Сброс (норма): <code>≤ %.0f°C</code>\n\n"+
+			"<i>Применяется к CPU и Wi-Fi. Изменения вступают в силу сразу, без перезапуска бота.</i>",
+		ac.TempMaxC, ac.TempClearC,
+	)
+	kb := &telegram.InlineKeyboard{
+		InlineKeyboard: [][]telegram.InlineButton{
+			{
+				{Text: "−5°", CallbackData: "system:tmax:-5"},
+				{Text: fmt.Sprintf("Алерт: %.0f°C", ac.TempMaxC), CallbackData: "system:temp_cfg"},
+				{Text: "+5°", CallbackData: "system:tmax:5"},
+			},
+			{
+				{Text: "−1° алерт", CallbackData: "system:tmax:-1"},
+				{Text: "+1° алерт", CallbackData: "system:tmax:1"},
+			},
+			{
+				{Text: "−5°", CallbackData: "system:tclr:-5"},
+				{Text: fmt.Sprintf("Сброс: %.0f°C", ac.TempClearC), CallbackData: "system:temp_cfg"},
+				{Text: "+5°", CallbackData: "system:tclr:5"},
+			},
+			{
+				{Text: "−1° сброс", CallbackData: "system:tclr:-1"},
+				{Text: "+1° сброс", CallbackData: "system:tclr:1"},
+			},
+			{
+				{Text: "⬅️ К системе", CallbackData: "system:refresh"},
+			},
+		},
+	}
+	return text, kb
+}
+
 func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
 	notifyBtn := telegram.InlineButton{Text: "🔕 Ребут-алерты", CallbackData: "system:reboot_notify_off"}
 	if !m.state.RebootNotifyEnabled() {
@@ -554,6 +616,7 @@ func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
 			},
 			{notifyBtn, alertBtn},
 			{
+				{Text: "🌡 Пороги темп.", CallbackData: "system:temp_cfg"},
 				{Text: "💾 Бэкап настроек", CallbackData: "system:backup_ask"},
 			},
 			{

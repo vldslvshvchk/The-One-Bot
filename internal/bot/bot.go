@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -56,18 +57,9 @@ func (b *Bot) Send(ctx context.Context, text string, kb *telegram.InlineKeyboard
 // Run starts module background workers and runs the Telegram long-polling loop
 // until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) error {
-	var me telegram.User
-	var err error
-	if b.selectRouteFn != nil {
-		if label, selErr := b.selectRouteFn(ctx); selErr != nil {
-			log.Printf("warning: initial route selection failed: %v", selErr)
-		} else {
-			log.Printf("selected Telegram route: %s", label)
-		}
-	}
-	me, err = b.tg.GetMe(ctx)
+	me, err := b.connectWithRetry(ctx)
 	if err != nil {
-		return fmt.Errorf("telegram getMe failed: %w", err)
+		return err
 	}
 	log.Printf("connected as @%s (id=%d), route=%s, version=%s", me.Username, me.ID, b.tg.RouteLabel(), b.version)
 
@@ -142,6 +134,69 @@ func (b *Bot) Run(ctx context.Context) error {
 			b.handleUpdate(ctx, u)
 		}
 	}
+}
+
+// connectWithRetry waits for network/VPN/DNS readiness on startup instead of
+// exiting immediately if the router is still booting. Only HTTP 401 (bad token)
+// or context cancellation aborts startup.
+func (b *Bot) connectWithRetry(ctx context.Context) (telegram.User, error) {
+	backoff := 5 * time.Second
+	attempt := 0
+	for {
+		if ctx.Err() != nil {
+			return telegram.User{}, ctx.Err()
+		}
+		attempt++
+		if b.selectRouteFn != nil {
+			if label, selErr := b.selectRouteFn(ctx); selErr != nil {
+				var apiErr *telegram.APIError
+				if errors.As(selErr, &apiErr) && apiErr.Code == 401 {
+					return telegram.User{}, fmt.Errorf("telegram unauthorized (check TG_BOT_TOKEN): %w", selErr)
+				}
+				log.Printf("startup attempt %d: route selection failed: %v (retry in %s)", attempt, selErr, backoff)
+				if err := waitCtx(ctx, backoff); err != nil {
+					return telegram.User{}, err
+				}
+				backoff = nextBackoff(backoff)
+				continue
+			} else {
+				log.Printf("selected Telegram route: %s", label)
+			}
+		}
+
+		me, err := b.tg.GetMe(ctx)
+		if err == nil {
+			return me, nil
+		}
+		var apiErr *telegram.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == 401 {
+			return telegram.User{}, fmt.Errorf("telegram unauthorized (check TG_BOT_TOKEN): %w", err)
+		}
+		log.Printf("startup attempt %d: getMe failed: %v (retry in %s)", attempt, err, backoff)
+		if err := waitCtx(ctx, backoff); err != nil {
+			return telegram.User{}, err
+		}
+		backoff = nextBackoff(backoff)
+	}
+}
+
+func waitCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func nextBackoff(cur time.Duration) time.Duration {
+	cur *= 2
+	if cur > 30*time.Second {
+		return 30 * time.Second
+	}
+	return cur
 }
 
 func (b *Bot) handleUpdate(ctx context.Context, u telegram.Update) {

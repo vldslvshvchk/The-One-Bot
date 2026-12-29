@@ -182,73 +182,150 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 func (m *Module) renderCard(ctx context.Context) string {
 	ver := m.ndmc.ReadVersionInfo(ctx)
 	stats := m.ndmc.ReadSystemStats(ctx)
+	extra := ReadExtraInfo(ctx)
+	now := time.Now().Local()
 
 	var sb strings.Builder
-	sb.WriteString("🖥 <b>Система</b>\n\n")
+	sb.WriteString("🖥 <b>Состояние роутера</b>\n\n")
 
+	fmt.Fprintf(&sb, "📅 <b>Date:</b> <code>%s</code>\n", html.EscapeString(now.Format("Mon Jan 02 15:04:05 MST 2006")))
+	if stats.UptimeSec > 0 {
+		fmt.Fprintf(&sb, "⏱ <b>Uptime:</b> <code>%s</code>\n", html.EscapeString(formatDurationLong(int64(stats.UptimeSec))))
+	}
 	if ver.Model != "" || ver.HWID != "" {
-		var parts []string
-		if ver.Model != "" {
-			parts = append(parts, fmt.Sprintf("<b>%s</b>", html.EscapeString(ver.Model)))
-		}
+		model := ver.Model
 		if ver.HWID != "" {
-			parts = append(parts, fmt.Sprintf("<code>%s</code>", html.EscapeString(ver.HWID)))
+			if model != "" {
+				model += " (" + ver.HWID + ")"
+			} else {
+				model = ver.HWID
+			}
 		}
-		sb.WriteString(strings.Join(parts, " • ") + "\n")
+		fmt.Fprintf(&sb, "📡 <b>Router:</b> <code>%s</code>\n", html.EscapeString(model))
 	}
+	fmt.Fprintf(&sb, "🌐 <b>External IP:</b> <code>%s</code>\n", valueOrNA(extra.ExternalIP))
+	fmt.Fprintf(&sb, "🏠 <b>Local IP:</b> <code>%s</code>\n", valueOrNA(extra.LocalIP))
 
-	var meta []string
-	if ver.Hostname != "" {
-		meta = append(meta, html.EscapeString(ver.Hostname))
-	}
+	osLine := "Linux"
 	if ver.Arch != "" {
-		meta = append(meta, html.EscapeString(ver.Arch))
-	}
-	if len(meta) > 0 {
-		sb.WriteString("<i>" + strings.Join(meta, " • ") + "</i>\n")
+		osLine += " " + ver.Arch
 	}
 	if ver.Firmware != "" {
-		fmt.Fprintf(&sb, "KeeneticOS: <code>%s</code>\n", html.EscapeString(ver.Firmware))
+		osLine = ver.Firmware + " • " + osLine
 	}
+	fmt.Fprintf(&sb, "💻 <b>OS:</b> <code>%s</code>\n", html.EscapeString(osLine))
 
-	sb.WriteString("\n")
-	if stats.UptimeSec > 0 {
-		fmt.Fprintf(&sb, "⏱ Аптайм: <b>%s</b>\n", formatDuration(int64(stats.UptimeSec)))
+	if extra.CPUModel != "" {
+		fmt.Fprintf(&sb, "🧠 <b>CPU:</b> <code>%s</code>\n", html.EscapeString(extra.CPUModel))
 	}
 	if stats.HasCPULoad {
-		fmt.Fprintf(&sb, "⚙️ CPU: <b>%d%%</b> %s\n", stats.CPULoad, bar(stats.CPULoad))
+		fmt.Fprintf(&sb, "⚙️ <b>CPU Load:</b> <code>%d%%</code>\n", stats.CPULoad)
 	}
-	if stats.LoadAvg1 != "" {
-		fmt.Fprintf(&sb, "📈 Load avg: <code>%s %s %s</code> (%d ядер)\n",
-			html.EscapeString(stats.LoadAvg1),
-			html.EscapeString(stats.LoadAvg5),
-			html.EscapeString(stats.LoadAvg15),
-			stats.CPUCores)
+	fmt.Fprintf(&sb, "🔥 <b>CPU Temp:</b> <code>%s</code>\n", valueOrNA(extra.CPUTemp))
+	fmt.Fprintf(&sb, "🔢 <b>Cores:</b> <code>%d</code>\n", stats.CPUCores)
+
+	if total, used, free, ok := diskUsage(m.diskPath); ok && total > 0 {
+		pct := int(used * 100 / total)
+		fmt.Fprintf(&sb, "💾 <b>Disk (%s):</b> <code>%s / %s / %s (%d%%)</code>\n",
+			html.EscapeString(m.diskPath),
+			formatBytesShort(total), formatBytesShort(used), formatBytesShort(free), pct)
 	}
 	if stats.MemTotalKB > 0 {
 		usedKB := stats.MemUsedKB()
-		pct := int(usedKB * 100 / stats.MemTotalKB)
-		fmt.Fprintf(&sb, "🧠 RAM: <b>%.1f / %.1f МБ</b> (%d%%) %s\n",
-			float64(usedKB)/1024, float64(stats.MemTotalKB)/1024, pct, bar(pct))
+		freeKB := stats.MemAvailKB
+		if freeKB == 0 {
+			freeKB = stats.MemFreeKB
+		}
+		fmt.Fprintf(&sb, "📊 <b>Memory:</b> <code>%s (total) / %s (used) / %s (free)</code>\n",
+			formatKBShort(stats.MemTotalKB), formatKBShort(usedKB), formatKBShort(freeKB))
 	}
-	if used, total, ok := diskUsage(m.diskPath); ok && total > 0 {
-		pct := int(used * 100 / total)
-		fmt.Fprintf(&sb, "💾 %s: <b>%s / %s</b> (%d%%) %s\n",
-			html.EscapeString(m.diskPath), formatBytes(used), formatBytes(total), pct, bar(pct))
+	if extra.SwapTotalKB > 0 {
+		usedSwap := uint64(0)
+		if extra.SwapFreeKB <= extra.SwapTotalKB {
+			usedSwap = extra.SwapTotalKB - extra.SwapFreeKB
+		}
+		fmt.Fprintf(&sb, "📉 <b>Swap:</b> <code>%s (total) / %s (used) / %s (free)</code>\n",
+			formatKBShort(extra.SwapTotalKB), formatKBShort(usedSwap), formatKBShort(extra.SwapFreeKB))
+	}
+	if stats.LoadAvg1 != "" {
+		fmt.Fprintf(&sb, "📈 <b>Load Avg:</b> <code>%s (1m) / %s (5m) / %s (15m)</code>\n",
+			html.EscapeString(stats.LoadAvg1),
+			html.EscapeString(stats.LoadAvg5),
+			html.EscapeString(stats.LoadAvg15))
+	}
+	if extra.ProcessCount > 0 {
+		fmt.Fprintf(&sb, "⚙️ <b>Processes:</b> <code>%d</code>\n", extra.ProcessCount)
+	}
+	fmt.Fprintf(&sb, "🔒 <b>SSH Conn:</b> <code>%d</code>\n", extra.SSHConns)
+	if stats.UptimeSec > 0 {
+		lastBoot := now.Add(-time.Duration(stats.UptimeSec) * time.Second)
+		fmt.Fprintf(&sb, "🔄 <b>Last Boot:</b> <code>%s</code>\n", lastBoot.Format("2006-01-02 15:04:05"))
+	}
+	if extra.InstalledPkgs > 0 {
+		fmt.Fprintf(&sb, "📦 <b>Installed:</b> <code>%d</code>\n", extra.InstalledPkgs)
+	}
+	if extra.HasUpgradable {
+		fmt.Fprintf(&sb, "⬆️ <b>Upgradable:</b> <code>%d</code>\n", extra.UpgradablePkgs)
+	}
+	if extra.Distro != "" {
+		fmt.Fprintf(&sb, "🗂 <b>Distro:</b> <code>%s</code>\n", html.EscapeString(extra.Distro))
 	}
 	if m.routeInfo != nil {
 		if label := m.routeInfo(); label != "" {
-			fmt.Fprintf(&sb, "🌐 Telegram: <code>%s</code>\n", html.EscapeString(label))
+			fmt.Fprintf(&sb, "🛰 <b>Telegram:</b> <code>%s</code>\n", html.EscapeString(label))
 		}
 	}
 	if m.state.RebootNotifyEnabled() {
-		sb.WriteString("Уведомление о перезагрузке: 🔔 Вкл\n")
+		sb.WriteString("🔔 <b>Ребут-алерты:</b> Вкл\n")
 	} else {
-		sb.WriteString("Уведомление о перезагрузке: 🔕 Выкл\n")
+		sb.WriteString("🔕 <b>Ребут-алерты:</b> Выкл\n")
 	}
 
-	fmt.Fprintf(&sb, "\n<i>Обновлено: %s</i>", time.Now().Format("15:04:05"))
+	if len(extra.Services) > 0 {
+		sb.WriteString("\n<b>Running services:</b>\n<pre>")
+		for _, s := range extra.Services {
+			icon := "🔴"
+			verStr := "N/A"
+			ramStr := "N/A"
+			if s.Running {
+				icon = "🟢"
+				ramStr = formatRSSMB(s.RSSKB)
+			}
+			if s.Version != "" {
+				verStr = s.Version
+			}
+			line := fmt.Sprintf("%s %-13s %-9s %6s\n", icon, s.Name, verStr, ramStr)
+			sb.WriteString(html.EscapeString(line))
+		}
+		sb.WriteString("</pre>")
+	}
+
 	return sb.String()
+}
+
+func valueOrNA(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "N/A"
+	}
+	return html.EscapeString(s)
+}
+
+func formatDurationLong(sec int64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	days := sec / 86400
+	hours := (sec % 86400) / 3600
+	mins := (sec % 3600) / 60
+	var parts []string
+	if days > 0 {
+		parts = append(parts, fmt.Sprintf("%d дн.", days))
+	}
+	if hours > 0 || days > 0 {
+		parts = append(parts, fmt.Sprintf("%d ч.", hours))
+	}
+	parts = append(parts, fmt.Sprintf("%d мин.", mins))
+	return strings.Join(parts, " ")
 }
 
 func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
@@ -270,18 +347,6 @@ func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
 	}
 }
 
-func bar(pct int) string {
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	const width = 8
-	filled := (pct*width + 50) / 100
-	return strings.Repeat("▓", filled) + strings.Repeat("░", width-filled)
-}
-
 func formatDuration(sec int64) string {
 	if sec < 0 {
 		sec = 0
@@ -296,22 +361,4 @@ func formatDuration(sec int64) string {
 		return fmt.Sprintf("%dч %dм", hours, mins)
 	}
 	return fmt.Sprintf("%dм", mins)
-}
-
-func formatBytes(b uint64) string {
-	const (
-		kb = 1024
-		mb = 1024 * kb
-		gb = 1024 * mb
-	)
-	switch {
-	case b >= gb:
-		return fmt.Sprintf("%.2f ГБ", float64(b)/float64(gb))
-	case b >= mb:
-		return fmt.Sprintf("%.1f МБ", float64(b)/float64(mb))
-	case b >= kb:
-		return fmt.Sprintf("%.0f КБ", float64(b)/float64(kb))
-	default:
-		return fmt.Sprintf("%d Б", b)
-	}
 }

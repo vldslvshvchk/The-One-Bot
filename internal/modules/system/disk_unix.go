@@ -4,19 +4,20 @@ package system
 
 import "syscall"
 
-func diskUsage(path string) (usedBytes, totalBytes uint64, ok bool) {
+func diskUsage(path string) (totalBytes, usedBytes, freeBytes uint64, ok bool) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	if st.Blocks == 0 || int64(st.Bsize) <= 0 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	bsize := uint64(st.Bsize)
 	total := st.Blocks * bsize
-	avail := st.Bavail * bsize
-	if avail > total {
-		return 0, total, true
+	free := st.Bavail * bsize
+	used := uint64(0)
+	if st.Bfree <= st.Blocks {
+		used = (st.Blocks - st.Bfree) * bsize
 	}
-	return total - avail, total, true
+	return total, used, free, true
 }

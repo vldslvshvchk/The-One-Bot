@@ -220,6 +220,7 @@ func run(configPath string) error {
 			Repo:          cfg.UpdateRepo,
 			CurrentVer:    Version,
 			DataDir:       cfg.DataDir,
+			LogPath:       cfg.LogPath,
 			CheckInterval: time.Duration(cfg.UpdateCheckInterval) * time.Hour,
 			DisableIPv6:   cfg.DisableIPv6,
 			ProxyURL:      cfg.ProxyURL,

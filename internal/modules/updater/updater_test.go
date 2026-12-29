@@ -38,3 +38,16 @@ func TestFindChecksum(t *testing.T) {
 		t.Fatal("expected not found for missing file")
 	}
 }
+
+func TestBuildRestartScript(t *testing.T) {
+	got := buildRestartScript("/opt/etc/init.d/S98theonebot", "/opt/var/log/the-one-bot.log")
+	want := "sleep 3; '/opt/etc/init.d/S98theonebot' restart >> '/opt/var/log/the-one-bot.log' 2>&1"
+	if got != want {
+		t.Fatalf("buildRestartScript() = %q, want %q", got, want)
+	}
+
+	escaped := shellQuote("/tmp/it's here")
+	if escaped != `'/tmp/it'\''s here'` {
+		t.Fatalf("shellQuote() = %q", escaped)
+	}
+}

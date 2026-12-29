@@ -32,6 +32,7 @@ import (
 const (
 	defaultBaseDir    = "/opt/the-one-bot"
 	defaultInitScript = "/opt/etc/init.d/S98theonebot"
+	defaultLogPath    = "/opt/var/log/the-one-bot.log"
 	maxArchiveBytes   = 32 << 20 // 32 MiB safety cap
 )
 
@@ -42,6 +43,7 @@ type Config struct {
 	DataDir       string
 	BaseDir       string
 	InitScript    string
+	LogPath       string
 	CheckInterval time.Duration
 	DisableIPv6   bool
 	ProxyURL      string
@@ -79,6 +81,9 @@ func New(cfg Config) (*Module, error) {
 	}
 	if cfg.InitScript == "" {
 		cfg.InitScript = defaultInitScript
+	}
+	if cfg.LogPath == "" {
+		cfg.LogPath = defaultLogPath
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create updater data dir: %w", err)
@@ -411,12 +416,25 @@ func (m *Module) installArchiveFile(archivePath string) error {
 
 func (m *Module) scheduleRestart() error {
 	// Wait 3s so Telegram receives the confirmation message before SIGTERM arrives.
-	// Pass InitScript as positional parameter $1 to avoid shell interpolation.
-	cmd := exec.Command("/bin/sh", "-c", `sleep 3; "$1" restart >/dev/null 2>&1`, "_", m.cfg.InitScript)
+	// Avoid passing paths as positional args after `sh -c`: KeeneticOS's /bin/sh
+	// wrapper drops $1+, so inline safely single-quoted paths and log output.
+	script := buildRestartScript(m.cfg.InitScript, m.cfg.LogPath)
+	cmd := exec.Command("/bin/sh", "-c", script)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	return detachAndStart(cmd)
+}
+
+func buildRestartScript(initScript, logPath string) string {
+	if logPath == "" {
+		logPath = defaultLogPath
+	}
+	return fmt.Sprintf("sleep 3; %s restart >> %s 2>&1", shellQuote(initScript), shellQuote(logPath))
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (m *Module) fetchLatest(ctx context.Context) (releaseInfo, error) {

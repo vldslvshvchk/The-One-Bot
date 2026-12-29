@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
@@ -28,9 +29,11 @@ type Config struct {
 
 // Module implements /net client monitoring, history, and notifications.
 type Module struct {
-	ndmc  *ndmc.Client
-	store *Store
-	cfg   Config
+	ndmc          *ndmc.Client
+	store         *Store
+	cfg           Config
+	mu            sync.Mutex
+	pendingRename string
 }
 
 // New initializes a Net Watch module.
@@ -127,7 +130,7 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			ev := Event{
 				Time:  now,
 				MAC:   mac,
-				Name:  rec.Name,
+				Name:  rec.EffectiveName(),
 				IP:    rec.IP,
 				Type:  "connect",
 				IsNew: true,
@@ -170,7 +173,7 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			ev := Event{
 				Time: now,
 				MAC:  mac,
-				Name: rec.Name,
+				Name: rec.EffectiveName(),
 				IP:   rec.IP,
 				Type: "connect",
 			}
@@ -204,7 +207,7 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			ev := Event{
 				Time: now,
 				MAC:  mac,
-				Name: rec.Name,
+				Name: rec.EffectiveName(),
 				IP:   rec.IP,
 				Type: "disconnect",
 			}
@@ -362,9 +365,62 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		text, kb := m.renderDevice(ctx, mac)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Уведомления включены"}, nil
 
+	case strings.HasPrefix(action, "rename:"):
+		mac := strings.ToLower(strings.TrimPrefix(action, "rename:"))
+		if !ndmc.ValidMAC(mac) {
+			return bot.CallbackResult{}, fmt.Errorf("некорректный MAC")
+		}
+		m.mu.Lock()
+		m.pendingRename = mac
+		m.mu.Unlock()
+		stored, _ := m.store.GetDevice(mac)
+		msg := fmt.Sprintf(
+			"✏️ <b>Переименование устройства</b>\n\n"+
+				"MAC: <code>%s</code>\nТекущее имя: <b>%s</b>\n\n"+
+				"Отправь новым сообщением желаемое имя (или <code>-</code>, чтобы сбросить на имя роутера).",
+			html.EscapeString(mac), html.EscapeString(stored.EffectiveName()),
+		)
+		kb := &telegram.InlineKeyboard{
+			InlineKeyboard: [][]telegram.InlineButton{
+				{{Text: "✖️ Отмена", CallbackData: "netwatch:rename_cancel:" + mac}},
+			},
+		}
+		return bot.CallbackResult{Text: msg, Keyboard: kb}, nil
+
+	case strings.HasPrefix(action, "rename_cancel:"):
+		mac := strings.ToLower(strings.TrimPrefix(action, "rename_cancel:"))
+		m.mu.Lock()
+		m.pendingRename = ""
+		m.mu.Unlock()
+		text, kb := m.renderDevice(ctx, mac)
+		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Отменено"}, nil
+
 	default:
 		return bot.CallbackResult{Toast: "Неизвестное действие"}, nil
 	}
+}
+
+func (m *Module) HandleText(ctx context.Context, text string) (bool, string, *telegram.InlineKeyboard, error) {
+	m.mu.Lock()
+	mac := m.pendingRename
+	m.pendingRename = ""
+	m.mu.Unlock()
+	if mac == "" {
+		return false, "", nil, nil
+	}
+
+	alias := strings.TrimSpace(text)
+	if alias == "-" {
+		alias = ""
+	}
+	if len([]rune(alias)) > 48 {
+		alias = truncate(alias, 48)
+	}
+	if _, err := m.store.SetAlias(mac, alias); err != nil {
+		return true, "", nil, err
+	}
+	card, kb := m.renderDevice(ctx, mac)
+	return true, card, kb, nil
 }
 
 func (m *Module) renderList(ctx context.Context, mode string, page int) (string, *telegram.InlineKeyboard) {
@@ -399,6 +455,11 @@ func (m *Module) renderList(ctx context.Context, mode string, page int) (string,
 			rec.FirstSeen = prev.FirstSeen
 			rec.LastSeen = prev.LastSeen
 			rec.Muted = prev.Muted
+			rec.Alias = prev.Alias
+			rec.Name = prev.EffectiveName()
+			if prev.Alias == "" {
+				rec.Name = h.DisplayName()
+			}
 		}
 		if h.Active {
 			online = append(online, rec)
@@ -409,6 +470,7 @@ func (m *Module) renderList(ctx context.Context, mode string, page int) (string,
 	for mac, prev := range known {
 		if !seen[mac] {
 			prev.Online = false
+			prev.Name = prev.EffectiveName()
 			offline = append(offline, prev)
 		}
 	}
@@ -535,8 +597,8 @@ func (m *Module) renderDevice(ctx context.Context, mac string) (string, *telegra
 			}
 	}
 
-	name := stored.Name
-	if isLive {
+	name := stored.EffectiveName()
+	if stored.Alias == "" && isLive {
 		name = h.DisplayName()
 	}
 	if name == "" {
@@ -625,7 +687,7 @@ func (m *Module) renderDevice(ctx context.Context, mac string) (string, *telegra
 
 	kb := &telegram.InlineKeyboard{
 		InlineKeyboard: [][]telegram.InlineButton{
-			{notifyBtn},
+			{notifyBtn, {Text: "✏️ Переименовать", CallbackData: "netwatch:rename:" + mac}},
 			{toggleBtn, {Text: "🔄 Обновить", CallbackData: "netwatch:dev:" + mac}},
 			{{Text: "⬅️ К списку", CallbackData: "netwatch:list:on:0"}},
 		},
@@ -680,9 +742,10 @@ func (m *Module) renderMuted() (string, *telegram.InlineKeyboard) {
 		sb.WriteString("<i>Заглушенных клиентов нет</i>")
 	} else {
 		for _, d := range muted {
-			fmt.Fprintf(&sb, "🔕 <b>%s</b> • <code>%s</code>\n", html.EscapeString(d.Name), html.EscapeString(d.MAC))
+			disp := d.EffectiveName()
+			fmt.Fprintf(&sb, "🔕 <b>%s</b> • <code>%s</code>\n", html.EscapeString(disp), html.EscapeString(d.MAC))
 			rows = append(rows, []telegram.InlineButton{
-				{Text: "🔔 " + truncate(d.Name, 24), CallbackData: "netwatch:dev:" + d.MAC},
+				{Text: "🔔 " + truncate(disp, 24), CallbackData: "netwatch:dev:" + d.MAC},
 			})
 		}
 		sb.WriteString("\n<i>Нажми на устройство, чтобы открыть карточку и включить уведомления обратно.</i>")

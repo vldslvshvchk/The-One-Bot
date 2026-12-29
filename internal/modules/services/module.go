@@ -157,6 +157,9 @@ func (m *Module) renderList(ctx context.Context) (string, *telegram.InlineKeyboa
 	var rows [][]telegram.InlineButton
 	for _, def := range m.defs {
 		st := CheckStatus(ctx, def)
+		if !st.Installed && def.HideIfMissing {
+			continue
+		}
 		icon, label := statusLabel(st)
 		fmt.Fprintf(&sb, "%s <b>%s</b> — %s\n", icon, html.EscapeString(def.Name), label)
 		rows = append(rows, []telegram.InlineButton{

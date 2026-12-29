@@ -80,3 +80,25 @@ func TestQuietHoursActiveAndPersist(t *testing.T) {
 		t.Fatalf("unexpected reloaded quiet hours: %+v", got)
 	}
 }
+
+func TestStoreSetAlias(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := "11:22:33:44:55:66"
+	rec, err := s.SetAlias(mac, "Smart TV")
+	if err != nil || rec.EffectiveName() != "Smart TV" {
+		t.Fatalf("unexpected alias result: rec=%+v err=%v", rec, err)
+	}
+	s2, _ := NewStore(dir, 20)
+	got, ok := s2.GetDevice(mac)
+	if !ok || got.EffectiveName() != "Smart TV" {
+		t.Fatalf("expected persisted alias, got %+v", got)
+	}
+	rec, err = s2.SetAlias(mac, "")
+	if err != nil || rec.Alias != "" || rec.EffectiveName() != mac {
+		t.Fatalf("expected cleared alias, got %+v err=%v", rec, err)
+	}
+}

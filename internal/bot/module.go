@@ -44,3 +44,14 @@ type CallbackResult struct {
 type Notifier interface {
 	Send(ctx context.Context, text string, kb *telegram.InlineKeyboard) error
 }
+
+// DocumentSender is an optional capability for modules that upload files (e.g. backups).
+type DocumentSender interface {
+	SendDocument(ctx context.Context, filename string, data []byte, caption string) error
+}
+
+// InputHandler is an optional interface for modules that consume plain text replies
+// (for example, renaming a client device).
+type InputHandler interface {
+	HandleText(ctx context.Context, text string) (handled bool, respText string, kb *telegram.InlineKeyboard, err error)
+}

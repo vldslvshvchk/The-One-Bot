@@ -176,8 +176,9 @@ func run(configPath string) error {
 	}
 
 	var modules []bot.Module
+	var sysMod *system.Module
 	if cfg.HasModule("system") {
-		sysMod := system.New(ndmcClient, cfg.DiskPath)
+		sysMod = system.New(ndmcClient, cfg.DiskPath)
 		sysState, err := system.NewState(cfg.DataDir)
 		if err != nil {
 			return fmt.Errorf("init system state: %w", err)
@@ -256,6 +257,9 @@ func run(configPath string) error {
 
 	b := bot.New(tg, cfg.ChatID, Version, modules)
 	b.SetRouterLabel(routerLabel)
+	if sysMod != nil {
+		sysMod.SetBackupSources(configPath, cfg.DataDir, b)
+	}
 	b.SetRouteSelector(func(probeCtx context.Context) (string, error) {
 		return selectWorkingRoute(probeCtx, tg, cfg)
 	})

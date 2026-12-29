@@ -10,8 +10,9 @@ import (
 )
 
 type stateFile struct {
-	LastBootID   string `json:"last_boot_id,omitempty"`
-	RebootNotify *bool  `json:"reboot_notify,omitempty"`
+	LastBootID     string `json:"last_boot_id,omitempty"`
+	RebootNotify   *bool  `json:"reboot_notify,omitempty"`
+	ResourceAlerts *bool  `json:"resource_alerts,omitempty"`
 }
 
 // State persists the last seen kernel boot_id and reboot notification toggle.
@@ -81,6 +82,25 @@ func (s *State) SetRebootNotify(enabled bool) error {
 	defer s.mu.Unlock()
 	v := enabled
 	s.data.RebootNotify = &v
+	return s.saveLocked()
+}
+
+// ResourceAlertsEnabled returns whether temperature/RAM/disk alerts are enabled (default true).
+func (s *State) ResourceAlertsEnabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.ResourceAlerts == nil {
+		return true
+	}
+	return *s.data.ResourceAlerts
+}
+
+// SetResourceAlerts updates and persists the resource alert toggle.
+func (s *State) SetResourceAlerts(enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := enabled
+	s.data.ResourceAlerts = &v
 	return s.saveLocked()
 }
 

@@ -22,16 +22,17 @@ type CompanionDef struct {
 
 // ServiceDef declaratively describes an external Entware service.
 type ServiceDef struct {
-	ID          string
-	Name        string
-	Binary      string
-	ProcName    string
-	InitScript  string
-	AltCLI      string
-	VersionArg  string
-	InstallCmd  string
-	InstallNote string
-	Companions  []CompanionDef
+	ID            string
+	Name          string
+	Binary        string
+	ProcName      string
+	InitScript    string
+	AltCLI        string
+	VersionArg    string
+	InstallCmd    string
+	InstallNote   string
+	HideIfMissing bool
+	Companions    []CompanionDef
 }
 
 // CompanionStatus holds runtime state of a companion daemon.
@@ -78,6 +79,31 @@ func DefaultServices() []ServiceDef {
 					InitScript: "/opt/etc/init.d/S09hrdns",
 				},
 			},
+		},
+		{
+			ID:            "hrweb",
+			Name:          "HRweb",
+			Binary:        "/opt/bin/hrweb",
+			ProcName:      "hrweb",
+			InitScript:    "/opt/etc/init.d/S99hrweb",
+			HideIfMissing: true,
+		},
+		{
+			ID:            "hrdns",
+			Name:          "HRdns",
+			Binary:        "/opt/bin/hrdns",
+			ProcName:      "hrdns",
+			InitScript:    "/opt/etc/init.d/S09hrdns",
+			HideIfMissing: true,
+		},
+		{
+			ID:            "xray",
+			Name:          "Xray",
+			Binary:        "/opt/sbin/xray",
+			ProcName:      "xray",
+			InitScript:    "/opt/etc/init.d/S24xray",
+			VersionArg:    "version",
+			HideIfMissing: true,
 		},
 	}
 }

@@ -15,6 +15,7 @@ import (
 type DeviceRecord struct {
 	MAC       string    `json:"mac"`
 	Name      string    `json:"name"`
+	Alias     string    `json:"alias,omitempty"`
 	IP        string    `json:"ip"`
 	Vendor    string    `json:"vendor,omitempty"`
 	Interface string    `json:"interface,omitempty"`
@@ -22,6 +23,17 @@ type DeviceRecord struct {
 	Muted     bool      `json:"muted,omitempty"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
+}
+
+// EffectiveName returns the custom alias if set, otherwise the discovered name or MAC.
+func (d DeviceRecord) EffectiveName() string {
+	if strings.TrimSpace(d.Alias) != "" {
+		return strings.TrimSpace(d.Alias)
+	}
+	if d.Name != "" {
+		return d.Name
+	}
+	return d.MAC
 }
 
 // Event records a connect or disconnect transition.
@@ -166,9 +178,29 @@ func (s *Store) MutedDevices() []DeviceRecord {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+		return strings.ToLower(out[i].EffectiveName()) < strings.ToLower(out[j].EffectiveName())
 	})
 	return out
+}
+
+// SetAlias saves or clears (empty string) a custom display name for a device.
+func (s *Store) SetAlias(mac, alias string) (DeviceRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.state.Devices[mac]
+	if !ok {
+		rec = DeviceRecord{
+			MAC:       mac,
+			Name:      mac,
+			FirstSeen: time.Now(),
+		}
+	}
+	rec.Alias = strings.TrimSpace(alias)
+	s.state.Devices[mac] = rec
+	if err := s.saveLocked(); err != nil {
+		return DeviceRecord{}, err
+	}
+	return rec, nil
 }
 
 // SetMuted updates the per-device notification mute flag and persists it.

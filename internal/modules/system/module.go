@@ -16,12 +16,22 @@ import (
 
 // Module implements the /sys monitoring and reboot module.
 type Module struct {
-	ndmc      *ndmc.Client
-	diskPath  string
-	logPath   string
-	redact    func(string) string
-	state     *State
-	routeInfo func() string
+	ndmc       *ndmc.Client
+	diskPath   string
+	logPath    string
+	configPath string
+	dataDir    string
+	docSender  bot.DocumentSender
+	redact     func(string) string
+	state      *State
+	routeInfo  func() string
+}
+
+// SetBackupSources configures paths and upload capability for sending bot backups to Telegram.
+func (m *Module) SetBackupSources(configPath, dataDir string, sender bot.DocumentSender) {
+	m.configPath = configPath
+	m.dataDir = dataDir
+	m.docSender = sender
 }
 
 // SetLogSource configures the log file path and optional secret-redaction callback for the Logs view.
@@ -64,6 +74,74 @@ func (m *Module) Commands() []bot.Command {
 
 func (m *Module) Start(ctx context.Context, notifier bot.Notifier) {
 	go m.checkAndNotifyReboot(ctx, notifier, readBootID())
+	go m.runResourceMonitor(ctx, notifier)
+}
+
+func (m *Module) runResourceMonitor(ctx context.Context, notifier bot.Notifier) {
+	if notifier == nil {
+		return
+	}
+	cfg := DefaultAlertConfig()
+	active := make(map[string]bool)
+
+	ticker := time.NewTicker(2 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !m.state.ResourceAlertsEnabled() {
+				continue
+			}
+			snap := m.collectResourceSnapshot(ctx)
+			events := EvalAlerts(snap, cfg, active)
+			for _, ev := range events {
+				kb := &telegram.InlineKeyboard{
+					InlineKeyboard: [][]telegram.InlineButton{
+						{{Text: "🖥 Открыть систему", CallbackData: "open:system"}},
+					},
+				}
+				if err := notifier.Send(ctx, ev.Message, kb); err != nil {
+					log.Printf("system resource alert %s failed: %v", ev.Key, err)
+				}
+			}
+		}
+	}
+}
+
+func (m *Module) collectResourceSnapshot(ctx context.Context) ResourceSnapshot {
+	snap := ResourceSnapshot{DiskPath: m.diskPath}
+	stats := m.ndmc.ReadSystemStats(ctx)
+	if stats.MemTotalKB > 0 {
+		avail := stats.MemAvailKB
+		if avail == 0 {
+			avail = stats.MemFreeKB
+		}
+		snap.RAMFreePct = float64(avail) * 100 / float64(stats.MemTotalKB)
+		snap.HasRAM = true
+	}
+	if total, _, free, ok := diskUsage(m.diskPath); ok && total > 0 {
+		snap.DiskFreePct = float64(free) * 100 / float64(total)
+		snap.HasDisk = true
+	}
+	if t := readCPUTemp(); t != "" {
+		if v, ok := ParseMaxTempC(t); ok {
+			snap.CPUTempC = v
+			snap.HasCPUTemp = true
+		}
+	}
+	wt := m.ndmc.ListWiFiTemps(ctx)
+	if wt == "" {
+		wt = readWiFiTempHwmon()
+	}
+	if wt != "" {
+		if v, ok := ParseMaxTempC(wt); ok {
+			snap.WiFiTempC = v
+			snap.HasWiFiTemp = true
+		}
+	}
+	return snap
 }
 
 func (m *Module) checkAndNotifyReboot(ctx context.Context, notifier bot.Notifier, bootID string) {
@@ -186,6 +264,52 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			Keyboard: m.subKeyboard("system:upgradable"),
 			Toast:    "Список обновлён",
 		}, nil
+	case "alerts_toggle":
+		next := !m.state.ResourceAlertsEnabled()
+		if err := m.state.SetResourceAlerts(next); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		toast := "Алерты ресурсов выключены"
+		if next {
+			toast = "Алерты ресурсов включены"
+		}
+		return bot.CallbackResult{
+			Text:     m.renderCard(ctx),
+			Keyboard: m.mainKeyboard(),
+			Toast:    toast,
+		}, nil
+	case "backup_ask":
+		return bot.CallbackResult{
+			Text: "💾 <b>Резервная копия настроек бота</b>\n\n" +
+				"Будет сформирован архив <code>.tar.gz</code> с файлами <code>config.env</code> и <code>data/*.json</code> и отправлен в этот чат.\n\n" +
+				"⚠️ <i>Внутри архива будет токен Telegram-бота — не пересылайте файл посторонним.</i>",
+			Keyboard: &telegram.InlineKeyboard{
+				InlineKeyboard: [][]telegram.InlineButton{
+					{
+						{Text: "✅ Отправить бэкап", CallbackData: "system:backup_yes"},
+						{Text: "✖️ Отмена", CallbackData: "system:refresh"},
+					},
+				},
+			},
+		}, nil
+	case "backup_yes":
+		if m.docSender == nil {
+			return bot.CallbackResult{}, fmt.Errorf("отправка файлов недоступна")
+		}
+		data, count, err := BuildBackupArchive(m.configPath, m.dataDir)
+		if err != nil {
+			return bot.CallbackResult{}, err
+		}
+		name := fmt.Sprintf("the-one-bot-backup-%s.tar.gz", time.Now().Local().Format("20060102-1504"))
+		caption := fmt.Sprintf("💾 Резервная копия The One Bot (%d файл.)\n⚠️ Содержит <code>config.env</code> (секреты) — храните в приватном месте.", count)
+		if err := m.docSender.SendDocument(ctx, name, data, caption); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		return bot.CallbackResult{
+			Text:     m.renderCard(ctx),
+			Keyboard: m.mainKeyboard(),
+			Toast:    "Бэкап отправлен",
+		}, nil
 	case "reboot_yes":
 		if err := m.ndmc.Reboot(ctx); err != nil {
 			return bot.CallbackResult{}, err
@@ -306,6 +430,11 @@ func (m *Module) renderCard(ctx context.Context) string {
 	} else {
 		sb.WriteString("🔕 <b>Ребут-алерты:</b> Выкл\n")
 	}
+	if m.state.ResourceAlertsEnabled() {
+		sb.WriteString("🚨 <b>Алерты ресурсов:</b> Вкл (≥75°C / &lt;10% RAM/диск)\n")
+	} else {
+		sb.WriteString("🚨 <b>Алерты ресурсов:</b> Выкл\n")
+	}
 
 	if len(extra.Services) > 0 {
 		sb.WriteString("\n<b>Running services:</b>\n<pre>")
@@ -405,9 +534,13 @@ func (m *Module) subKeyboard(refreshCallback string) *telegram.InlineKeyboard {
 }
 
 func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
-	notifyBtn := telegram.InlineButton{Text: "🔕 Выкл уведомление о ребуте", CallbackData: "system:reboot_notify_off"}
+	notifyBtn := telegram.InlineButton{Text: "🔕 Ребут-алерты", CallbackData: "system:reboot_notify_off"}
 	if !m.state.RebootNotifyEnabled() {
-		notifyBtn = telegram.InlineButton{Text: "🔔 Вкл уведомление о ребуте", CallbackData: "system:reboot_notify_on"}
+		notifyBtn = telegram.InlineButton{Text: "🔔 Ребут-алерты", CallbackData: "system:reboot_notify_on"}
+	}
+	alertBtn := telegram.InlineButton{Text: "🔕 Ресурс-алерты", CallbackData: "system:alerts_toggle"}
+	if !m.state.ResourceAlertsEnabled() {
+		alertBtn = telegram.InlineButton{Text: "🚨 Ресурс-алерты", CallbackData: "system:alerts_toggle"}
 	}
 	return &telegram.InlineKeyboard{
 		InlineKeyboard: [][]telegram.InlineButton{
@@ -419,7 +552,10 @@ func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
 				{Text: "📄 Логи", CallbackData: "system:logs"},
 				{Text: "⬆️ Пакеты opkg", CallbackData: "system:upgradable"},
 			},
-			{notifyBtn},
+			{notifyBtn, alertBtn},
+			{
+				{Text: "💾 Бэкап настроек", CallbackData: "system:backup_ask"},
+			},
 			{
 				{Text: "⬅️ Главное меню", CallbackData: "menu:home"},
 			},

@@ -64,6 +64,11 @@ func (b *Bot) Send(ctx context.Context, text string, kb *telegram.InlineKeyboard
 	return err
 }
 
+// SendDocument uploads a file (e.g. backup archive) to the authorized chat.
+func (b *Bot) SendDocument(ctx context.Context, filename string, data []byte, caption string) error {
+	return b.tg.SendDocument(ctx, b.chatID, filename, data, caption)
+}
+
 // Run starts module background workers and runs the Telegram long-polling loop
 // until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) error {
@@ -227,6 +232,25 @@ func (b *Bot) handleMessage(ctx context.Context, msg *telegram.Message) {
 
 	text := strings.TrimSpace(msg.Text)
 	if !strings.HasPrefix(text, "/") {
+		for _, m := range b.modules {
+			ih, ok := m.(InputHandler)
+			if !ok {
+				continue
+			}
+			handled, respText, kb, err := ih.HandleText(ctx, text)
+			if !handled {
+				continue
+			}
+			if err != nil {
+				log.Printf("module %s text handler failed: %v", m.Name(), err)
+				b.reply(ctx, fmt.Sprintf("⚠️ Ошибка: <code>%s</code>", html.EscapeString(err.Error())), b.backToMenuKeyboard())
+				return
+			}
+			if respText != "" {
+				b.reply(ctx, respText, kb)
+			}
+			return
+		}
 		return
 	}
 

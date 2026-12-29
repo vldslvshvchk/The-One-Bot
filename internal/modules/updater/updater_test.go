@@ -16,6 +16,9 @@ func TestIsNewer(t *testing.T) {
 		{"v0.2.0", "invalid", false},
 		{"v0.3.0-rc1", "v0.3.0", true},
 		{"v0.3.0", "v0.3.0-rc1", false},
+		{"v1.0.0-alpha.2", "v1.0.0-alpha.10", true},
+		{"v1.0.0-alpha.10", "v1.0.0-alpha.2", false},
+		{"v1.0.0-1", "v1.0.0-alpha", true},
 	}
 	for _, tc := range cases {
 		if got := IsNewer(tc.cur, tc.cand); got != tc.want {

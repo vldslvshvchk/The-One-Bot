@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
 )
 
 type stateFile struct {
@@ -61,11 +63,7 @@ func (s *State) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return sysutil.WriteFileAtomic(s.path, raw, 0o600)
 }
 
 // RebootNotifyEnabled returns whether router reboot alerts are enabled (default true).

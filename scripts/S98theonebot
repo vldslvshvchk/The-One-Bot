@@ -6,10 +6,24 @@ ARGS="-config $CONF run"
 PIDFILE=/var/run/theonebot.pid
 LOGFILE=/opt/var/log/the-one-bot.log
 
+is_bot_pid() {
+    _check_pid="$1"
+    [ -n "$_check_pid" ] || return 1
+    kill -0 "$_check_pid" 2>/dev/null || return 1
+    if [ -r "/proc/$_check_pid/cmdline" ]; then
+        tr '\0' ' ' < "/proc/$_check_pid/cmdline" 2>/dev/null | grep -q "the-one-bot" || return 1
+    fi
+    return 0
+}
+
 start() {
-    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
-        echo "The One Bot already running (PID $(cat "$PIDFILE"))"
-        return 0
+    if [ -f "$PIDFILE" ]; then
+        _pid=$(cat "$PIDFILE" 2>/dev/null)
+        if is_bot_pid "$_pid"; then
+            echo "The One Bot already running (PID $_pid)"
+            return 0
+        fi
+        rm -f "$PIDFILE"
     fi
     if [ ! -x "$PROG" ]; then
         echo "Binary not found: $PROG"
@@ -42,15 +56,17 @@ start() {
 stop() {
     if [ -f "$PIDFILE" ]; then
         _pid=$(cat "$PIDFILE" 2>/dev/null)
-        if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+        if is_bot_pid "$_pid"; then
             echo "Stopping The One Bot (PID $_pid)..."
             kill "$_pid" 2>/dev/null || true
             _i=0
-            while [ "$_i" -lt 10 ] && kill -0 "$_pid" 2>/dev/null; do
+            while [ "$_i" -lt 10 ] && is_bot_pid "$_pid"; do
                 sleep 1
                 _i=$((_i + 1))
             done
-            kill -9 "$_pid" 2>/dev/null || true
+            if is_bot_pid "$_pid"; then
+                kill -9 "$_pid" 2>/dev/null || true
+            fi
         fi
         rm -f "$PIDFILE"
     fi
@@ -61,9 +77,12 @@ stop() {
 }
 
 status() {
-    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
-        echo "The One Bot is running (PID $(cat "$PIDFILE"))"
-        return 0
+    if [ -f "$PIDFILE" ]; then
+        _pid=$(cat "$PIDFILE" 2>/dev/null)
+        if is_bot_pid "$_pid"; then
+            echo "The One Bot is running (PID $_pid)"
+            return 0
+        fi
     fi
     echo "The One Bot is stopped"
     return 3

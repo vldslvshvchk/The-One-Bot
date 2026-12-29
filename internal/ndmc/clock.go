@@ -22,7 +22,7 @@ var posixTZRe = regexp.MustCompile(`^([A-Za-z]+)([+-]?)(\d{1,2})(?::(\d{2}))?(?:
 //  4. Try `ndmc -c "show clock"` (timezone name, utc-offset, or wall-clock diff vs UTC).
 //  5. Try /opt/etc/TZ and /etc/TZ (simple POSIX single-zone format like MSK-3).
 func (c *Client) DetectLocation(ctx context.Context) (*time.Location, string) {
-	if _, ok := os.LookupEnv("TZ"); ok {
+	if tz, ok := os.LookupEnv("TZ"); ok && strings.TrimSpace(tz) != "" {
 		if name, off := time.Now().Zone(); off != 0 || strings.EqualFold(name, "UTC") {
 			return time.Local, fmt.Sprintf("env TZ (%s)", name)
 		}

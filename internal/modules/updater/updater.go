@@ -2,7 +2,6 @@ package updater
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
 	"github.com/vldslvshvchk/The-One-Bot/internal/netroute"
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
 	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
 )
 
@@ -99,16 +99,19 @@ func (m *Module) Commands() []bot.Command {
 	}
 }
 
+// IsAsyncCallback marks update downloads/installs to run off the polling goroutine.
+func (m *Module) IsAsyncCallback(action string) bool {
+	return strings.HasPrefix(action, "apply:")
+}
+
 // Start sends post-update confirmation if applicable and runs periodic release checks.
 func (m *Module) Start(ctx context.Context, notifier bot.Notifier) {
 	go func() {
 		// Notify once after restarting into a newly installed version.
+		// Only clear PendingUpdated after delivery succeeds so transient blips don't drop it.
 		m.mu.Lock()
 		pending := m.state.PendingUpdated
-		if pending != "" && pending == m.cfg.CurrentVer {
-			m.state.PendingUpdated = ""
-			_ = m.saveStateLocked()
-		} else {
+		if pending != "" && pending != m.cfg.CurrentVer {
 			pending = ""
 		}
 		m.mu.Unlock()
@@ -117,6 +120,15 @@ func (m *Module) Start(ctx context.Context, notifier bot.Notifier) {
 			msg := fmt.Sprintf("✅ <b>The One Bot обновлён до <code>%s</code></b>", html.EscapeString(pending))
 			if err := notifier.Send(ctx, msg, nil); err != nil {
 				log.Printf("updater post-update notify failed: %v", err)
+			} else {
+				m.mu.Lock()
+				if m.state.PendingUpdated == pending {
+					m.state.PendingUpdated = ""
+					if saveErr := m.saveStateLocked(); saveErr != nil {
+						log.Printf("updater save state failed: %v", saveErr)
+					}
+				}
+				m.mu.Unlock()
 			}
 		}
 
@@ -256,30 +268,37 @@ func (m *Module) applyUpdate(ctx context.Context, tag string) (bot.CallbackResul
 		return bot.CallbackResult{}, fmt.Errorf("контрольная сумма для %s не найдена", archiveName)
 	}
 
-	archiveRaw, err := m.downloadBytes(dlCtx, baseURL+"/"+archiveName, maxArchiveBytes)
+	archiveTmp, err := os.CreateTemp(m.cfg.BaseDir, ".update-archive-*.tar.gz")
+	if err != nil {
+		return bot.CallbackResult{}, fmt.Errorf("не удалось создать временный файл: %w", err)
+	}
+	archivePath := archiveTmp.Name()
+	_ = archiveTmp.Close()
+	defer os.Remove(archivePath)
+
+	actualHash, err := m.downloadToFile(dlCtx, baseURL+"/"+archiveName, archivePath, maxArchiveBytes)
 	if err != nil {
 		return bot.CallbackResult{}, fmt.Errorf("не удалось скачать %s: %w", archiveName, err)
 	}
-
-	sum := sha256.Sum256(archiveRaw)
-	actualHash := hex.EncodeToString(sum[:])
 	if !strings.EqualFold(expectedHash, actualHash) {
 		return bot.CallbackResult{}, errors.New("контрольная сумма архива не совпадает")
 	}
 
-	if err := m.installArchive(archiveRaw); err != nil {
+	if err := m.installArchiveFile(archivePath); err != nil {
 		return bot.CallbackResult{}, fmt.Errorf("ошибка установки: %w", err)
+	}
+
+	if err := m.scheduleRestart(); err != nil {
+		return bot.CallbackResult{}, fmt.Errorf("не удалось запланировать перезапуск: %w", err)
 	}
 
 	m.mu.Lock()
 	m.state.PendingUpdated = tag
 	m.state.LastNotified = tag
-	_ = m.saveStateLocked()
-	m.mu.Unlock()
-
-	if err := m.scheduleRestart(); err != nil {
-		return bot.CallbackResult{}, fmt.Errorf("не удалось запланировать перезапуск: %w", err)
+	if saveErr := m.saveStateLocked(); saveErr != nil {
+		log.Printf("updater save state failed: %v", saveErr)
 	}
+	m.mu.Unlock()
 
 	text := fmt.Sprintf(
 		"✅ <b>Обновление скачано и проверено</b> (<code>%s</code>)\n\n"+
@@ -290,8 +309,14 @@ func (m *Module) applyUpdate(ctx context.Context, tag string) (bot.CallbackResul
 	return bot.CallbackResult{Text: text, Toast: "Обновление установлено, перезапускаюсь…"}, nil
 }
 
-func (m *Module) installArchive(archiveRaw []byte) error {
-	gz, err := gzip.NewReader(bytes.NewReader(archiveRaw))
+func (m *Module) installArchiveFile(archivePath string) error {
+	af, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer af.Close()
+
+	gz, err := gzip.NewReader(af)
 	if err != nil {
 		return err
 	}
@@ -350,47 +375,33 @@ func (m *Module) installArchive(archiveRaw []byte) error {
 	}
 
 	// Atomically replace files; config.env and data/ are never touched.
-	if err := replaceFileAtomic(filepath.Join(stageDir, "the-one-bot"), filepath.Join(m.cfg.BaseDir, "the-one-bot"), 0o755); err != nil {
+	if err := sysutil.MoveOrCopyAtomic(filepath.Join(stageDir, "the-one-bot"), filepath.Join(m.cfg.BaseDir, "the-one-bot"), 0o755); err != nil {
 		return err
 	}
 	if found["uninstall.sh"] {
-		_ = replaceFileAtomic(filepath.Join(stageDir, "uninstall.sh"), filepath.Join(m.cfg.BaseDir, "uninstall.sh"), 0o755)
-	}
-	if found["config.example.env"] {
-		_ = replaceFileAtomic(filepath.Join(stageDir, "config.example.env"), filepath.Join(m.cfg.BaseDir, "config.example.env"), 0o644)
-	}
-	if found["S98theonebot"] {
-		if err := os.MkdirAll(filepath.Dir(m.cfg.InitScript), 0o755); err == nil {
-			_ = replaceFileAtomic(filepath.Join(stageDir, "S98theonebot"), m.cfg.InitScript, 0o755)
+		if err := sysutil.MoveOrCopyAtomic(filepath.Join(stageDir, "uninstall.sh"), filepath.Join(m.cfg.BaseDir, "uninstall.sh"), 0o755); err != nil {
+			log.Printf("updater warning: failed to replace uninstall.sh: %v", err)
 		}
 	}
-	return nil
-}
-
-func replaceFileAtomic(src, dst string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
+	if found["config.example.env"] {
+		if err := sysutil.MoveOrCopyAtomic(filepath.Join(stageDir, "config.example.env"), filepath.Join(m.cfg.BaseDir, "config.example.env"), 0o644); err != nil {
+			log.Printf("updater warning: failed to replace config.example.env: %v", err)
+		}
 	}
-	tmp := dst + ".new"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	if found["S98theonebot"] {
+		if err := os.MkdirAll(filepath.Dir(m.cfg.InitScript), 0o755); err != nil {
+			log.Printf("updater warning: failed to create init.d dir: %v", err)
+		} else if err := sysutil.MoveOrCopyAtomic(filepath.Join(stageDir, "S98theonebot"), m.cfg.InitScript, 0o755); err != nil {
+			log.Printf("updater warning: failed to replace %s: %v", m.cfg.InitScript, err)
+		}
 	}
 	return nil
 }
 
 func (m *Module) scheduleRestart() error {
 	// Wait 3s so Telegram receives the confirmation message before SIGTERM arrives.
-	script := fmt.Sprintf("sleep 3; %s restart >/dev/null 2>&1", m.cfg.InitScript)
-	cmd := exec.Command("/bin/sh", "-c", script)
+	// Pass InitScript as positional parameter $1 to avoid shell interpolation.
+	cmd := exec.Command("/bin/sh", "-c", `sleep 3; "$1" restart >/dev/null 2>&1`, "_", m.cfg.InitScript)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
@@ -553,14 +564,68 @@ func (m *Module) loadState() {
 	}
 }
 
+func (m *Module) downloadToFile(ctx context.Context, rawURL, dstPath string, limit int64) (string, error) {
+	routes := []netroute.Route{netroute.Direct()}
+	if m.cfg.ProxyURL == "" && m.cfg.GetRoute != nil {
+		active := m.cfg.GetRoute()
+		if active.Key() != routes[0].Key() {
+			routes = append(routes, active)
+		}
+	}
+
+	var lastErr error
+	for _, r := range routes {
+		client, err := m.newHTTPClient(r)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("User-Agent", "The-One-Bot/"+m.cfg.CurrentVer)
+		req.Header.Set("Accept", "application/octet-stream")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
+			continue
+		}
+
+		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			resp.Body.Close()
+			return "", err
+		}
+		hasher := sha256.New()
+		n, copyErr := io.Copy(io.MultiWriter(out, hasher), io.LimitReader(resp.Body, limit+1))
+		resp.Body.Close()
+		closeErr := out.Close()
+		if copyErr != nil {
+			lastErr = copyErr
+			continue
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
+		if n > limit {
+			return "", fmt.Errorf("response exceeds size limit (%d bytes)", limit)
+		}
+		return hex.EncodeToString(hasher.Sum(nil)), nil
+	}
+	return "", lastErr
+}
+
 func (m *Module) saveStateLocked() error {
 	data, err := json.MarshalIndent(m.state, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := m.statePath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, m.statePath)
+	return sysutil.WriteFileAtomic(m.statePath, data, 0o600)
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -153,13 +154,25 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
-// Validate checks that mandatory Telegram settings are present.
+// Validate checks that mandatory Telegram settings and URLs are valid.
 func (c Config) Validate() error {
 	if c.BotToken == "" {
 		return errors.New("TG_BOT_TOKEN is required")
 	}
 	if c.ChatID == 0 {
 		return errors.New("TG_CHAT_ID is required")
+	}
+	if c.APIURL != "" {
+		u, err := url.Parse(c.APIURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid TG_API_URL %q", c.APIURL)
+		}
+	}
+	if c.ProxyURL != "" {
+		u, err := url.Parse(c.ProxyURL)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("invalid TG_PROXY %q", c.ProxyURL)
+		}
 	}
 	return nil
 }
@@ -177,8 +190,20 @@ func (c Config) HasModule(name string) bool {
 
 func unquote(v string) string {
 	if len(v) >= 2 {
-		if (v[0] == '\'' && v[len(v)-1] == '\'') || (v[0] == '"' && v[len(v)-1] == '"') {
+		if v[0] == '\'' && v[len(v)-1] == '\'' {
 			return v[1 : len(v)-1]
+		}
+		if v[0] == '"' && v[len(v)-1] == '"' {
+			inner := v[1 : len(v)-1]
+			var b strings.Builder
+			b.Grow(len(inner))
+			for i := 0; i < len(inner); i++ {
+				if inner[i] == '\\' && i+1 < len(inner) && (inner[i+1] == '"' || inner[i+1] == '\\' || inner[i+1] == '$') {
+					i++
+				}
+				b.WriteByte(inner[i])
+			}
+			return b.String()
 		}
 	}
 	return v

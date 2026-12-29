@@ -12,7 +12,7 @@ type Command struct {
 	Description string
 }
 
-// Module is the contract implemented by every KeeneticBot module.
+// Module is the contract implemented by every The One Bot module.
 type Module interface {
 	// Name is the unique module identifier (also used as callback prefix).
 	Name() string
@@ -54,4 +54,17 @@ type DocumentSender interface {
 // (for example, renaming a client device).
 type InputHandler interface {
 	HandleText(ctx context.Context, text string) (handled bool, respText string, kb *telegram.InlineKeyboard, err error)
+}
+
+// InputCanceller is an optional interface for modules that hold pending text input
+// state and should clear it when the user switches to a slash command.
+type InputCanceller interface {
+	CancelInput()
+}
+
+// AsyncCallback is an optional interface for modules with slow callback actions
+// (installs, self-updates, service restarts, VPN reconnects) that should run off
+// the polling goroutine so other commands remain responsive.
+type AsyncCallback interface {
+	IsAsyncCallback(action string) bool
 }

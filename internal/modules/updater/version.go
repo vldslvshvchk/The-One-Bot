@@ -59,5 +59,47 @@ func IsNewer(current, candidate string) bool {
 	if pre == "" && cpre != "" {
 		return false
 	}
-	return cpre > pre
+	return comparePrerelease(cpre, pre) > 0
+}
+
+// comparePrerelease compares SemVer prerelease strings numerically when identifiers are digits.
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	pa := strings.Split(a, ".")
+	pb := strings.Split(b, ".")
+	n := len(pa)
+	if len(pb) < n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		if pa[i] == pb[i] {
+			continue
+		}
+		na, erra := strconv.Atoi(pa[i])
+		nb, errb := strconv.Atoi(pb[i])
+		switch {
+		case erra == nil && errb == nil:
+			if na < nb {
+				return -1
+			}
+			return 1
+		case erra == nil:
+			return -1
+		case errb == nil:
+			return 1
+		case pa[i] < pb[i]:
+			return -1
+		default:
+			return 1
+		}
+	}
+	if len(pa) < len(pb) {
+		return -1
+	}
+	if len(pa) > len(pb) {
+		return 1
+	}
+	return 0
 }

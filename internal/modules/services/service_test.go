@@ -39,6 +39,12 @@ func TestParseVersionOutput(t *testing.T) {
 	if got := parseVersionOutput("   \n"); got != "" {
 		t.Fatalf("expected empty version, got %q", got)
 	}
+	// Rune-safe truncation on multibyte strings.
+	longCyr := "версия-" + "абвгдеёжзийклмнопрстуфхцчшщъыьэюяабвгдеёжзийклмнопрс"
+	got := parseVersionOutput(longCyr)
+	if len([]rune(got)) != 48 {
+		t.Fatalf("expected 48 runes, got %d (%q)", len([]rune(got)), got)
+	}
 }
 
 func TestDefaultServicesHasHydraRoute(t *testing.T) {

@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
 )
 
 // Client executes commands against KeeneticOS /bin/ndmc.
@@ -38,7 +39,7 @@ func (c *Client) Run(ctx context.Context, cmd string) (string, error) {
 	defer cancel()
 
 	execCmd := exec.CommandContext(runCtx, c.Path, "-c", cmd)
-	execCmd.Env = envWithoutLDLibraryPath()
+	execCmd.Env = sysutil.EnvWithoutLDLibraryPath()
 
 	var stdout, stderr bytes.Buffer
 	execCmd.Stdout = &stdout
@@ -55,16 +56,4 @@ func (c *Client) Run(ctx context.Context, cmd string) (string, error) {
 		return stdout.String(), fmt.Errorf("ndmc %q: %w", cmd, err)
 	}
 	return stdout.String(), nil
-}
-
-func envWithoutLDLibraryPath() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env))
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "LD_LIBRARY_PATH=") {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return out
 }

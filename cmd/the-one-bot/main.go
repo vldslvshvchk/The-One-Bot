@@ -62,13 +62,9 @@ func main() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		label, err := selectWorkingRoute(ctx, tg, cfg)
+		label, me, err := selectWorkingRoute(ctx, tg, cfg)
 		if err != nil {
 			log.Fatalf("route check failed: %v", err)
-		}
-		me, err := tg.GetMe(ctx)
-		if err != nil {
-			log.Fatalf("telegram check failed: %v", err)
 		}
 		fmt.Printf("OK: @%s (id=%d), route=%s, version=%s\n", me.Username, me.ID, label, Version)
 		return
@@ -84,39 +80,40 @@ func main() {
 	}
 }
 
-func selectWorkingRoute(ctx context.Context, tg *telegram.Client, cfg config.Config) (string, error) {
+func selectWorkingRoute(ctx context.Context, tg *telegram.Client, cfg config.Config) (string, telegram.User, error) {
 	if tg.HasProxy() {
 		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if _, err := tg.GetMe(probeCtx); err != nil {
-			return "", fmt.Errorf("proxy check failed: %w", err)
+		me, err := tg.GetMe(probeCtx)
+		if err != nil {
+			return "", telegram.User{}, fmt.Errorf("proxy check failed: %w", err)
 		}
-		return "proxy", nil
+		return "proxy", me, nil
 	}
 
 	candidates := netroute.DiscoverCandidates(ctx, cfg.RouteMode, cfg.FWMark, cfg.Interfaces)
 	if len(candidates) == 0 {
-		return "", errors.New("no outbound route candidates found")
+		return "", telegram.User{}, errors.New("no outbound route candidates found")
 	}
 
 	var lastErr error
 	for _, r := range candidates {
 		tg.SetRoute(r)
 		probeCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
-		_, err := tg.GetMe(probeCtx)
+		me, err := tg.GetMe(probeCtx)
 		cancel()
 		if err == nil {
-			return r.Label(), nil
+			return r.Label(), me, nil
 		}
 		// Wrong token (401) still proves connectivity; do not keep cycling routes.
 		var apiErr *telegram.APIError
 		if errors.As(err, &apiErr) && apiErr.Code == 401 {
-			return r.Label(), err
+			return r.Label(), telegram.User{}, err
 		}
 		lastErr = err
 		log.Printf("route probe %s failed: %v", r.Label(), err)
 	}
-	return "", fmt.Errorf("no working Telegram route (last error: %w)", lastErr)
+	return "", telegram.User{}, fmt.Errorf("no working Telegram route (last error: %w)", lastErr)
 }
 
 func run(configPath string) error {
@@ -261,7 +258,8 @@ func run(configPath string) error {
 		sysMod.SetBackupSources(configPath, cfg.DataDir, b)
 	}
 	b.SetRouteSelector(func(probeCtx context.Context) (string, error) {
-		return selectWorkingRoute(probeCtx, tg, cfg)
+		label, _, err := selectWorkingRoute(probeCtx, tg, cfg)
+		return label, err
 	})
 	return b.Run(ctx)
 }

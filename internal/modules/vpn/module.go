@@ -104,7 +104,9 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 	var alerts []transition
 
 	m.mu.Lock()
+	present := make(map[string]bool, len(ifaces))
 	for _, iface := range ifaces {
+		present[iface.ID] = true
 		curUp := iface.IsUp()
 		prevUp, seen := m.lastUp[iface.ID]
 		if !seen {
@@ -131,6 +133,13 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 		m.lastUp[iface.ID] = curUp
 		if notify && watched[iface.ID] {
 			alerts = append(alerts, transition{iface: iface, up: curUp})
+		}
+	}
+	// Prune dynamic tunnels that disappeared from `show interface`.
+	for id := range m.lastUp {
+		if !present[id] {
+			delete(m.lastUp, id)
+			delete(m.pending, id)
 		}
 	}
 	m.mu.Unlock()
@@ -161,6 +170,22 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 func (m *Module) HandleCommand(ctx context.Context, _, _ string) (string, *telegram.InlineKeyboard, error) {
 	text, kb := m.renderList(ctx)
 	return text, kb, nil
+}
+
+// IsAsyncCallback marks VPN toggle/reconnect operations to run off the polling goroutine.
+func (m *Module) IsAsyncCallback(action string) bool {
+	return strings.HasPrefix(action, "up:") ||
+		strings.HasPrefix(action, "down:") ||
+		strings.HasPrefix(action, "reconn:")
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
 }
 
 func (m *Module) HandleCallback(ctx context.Context, action string) (bot.CallbackResult, error) {
@@ -204,7 +229,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		if err := m.ndmc.SetInterfaceState(ctx, id, true); err != nil {
 			return bot.CallbackResult{}, err
 		}
-		time.Sleep(1 * time.Second)
+		sleepCtx(ctx, 1*time.Second)
 		text, kb := m.renderDevice(ctx, id)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Команда включения отправлена"}, nil
 
@@ -213,7 +238,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		if err := m.ndmc.SetInterfaceState(ctx, id, false); err != nil {
 			return bot.CallbackResult{}, err
 		}
-		time.Sleep(1 * time.Second)
+		sleepCtx(ctx, 1*time.Second)
 		text, kb := m.renderDevice(ctx, id)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Интерфейс выключен"}, nil
 
@@ -222,7 +247,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		if err := m.ndmc.ReconnectInterface(id); err != nil {
 			return bot.CallbackResult{}, err
 		}
-		time.Sleep(1 * time.Second)
+		sleepCtx(ctx, 1*time.Second)
 		text, kb := m.renderDevice(ctx, id)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Переподключено"}, nil
 

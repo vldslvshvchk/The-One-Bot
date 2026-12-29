@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
 )
 
 type storeState struct {
@@ -61,11 +63,7 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return sysutil.WriteFileAtomic(s.path, data, 0o600)
 }
 
 // IsWatched reports whether notifications are enabled for the interface ID.

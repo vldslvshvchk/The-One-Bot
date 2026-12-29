@@ -92,6 +92,9 @@ func (m *Module) runResourceMonitor(ctx context.Context, notifier bot.Notifier) 
 			return
 		case <-ticker.C:
 			if !m.state.ResourceAlertsEnabled() {
+				if len(active) > 0 {
+					clear(active)
+				}
 				continue
 			}
 			cfg := m.state.AlertConfig()
@@ -456,7 +459,8 @@ func (m *Module) renderCard(ctx context.Context) string {
 	}
 	if m.state.ResourceAlertsEnabled() {
 		ac := m.state.AlertConfig()
-		fmt.Fprintf(&sb, "🚨 <b>Алерты ресурсов:</b> Вкл (≥%.0f°C / сброс ≤%.0f°C, &lt;10%% RAM/диск)\n", ac.TempMaxC, ac.TempClearC)
+		fmt.Fprintf(&sb, "🚨 <b>Алерты ресурсов:</b> Вкл (≥%.0f°C / сброс ≤%.0f°C, &lt;%.0f%% RAM / &lt;%.0f%% диск)\n",
+			ac.TempMaxC, ac.TempClearC, ac.RAMFreeMinPct, ac.DiskFreeMinPct)
 	} else {
 		sb.WriteString("🚨 <b>Алерты ресурсов:</b> Выкл\n")
 	}

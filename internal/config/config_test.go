@@ -48,4 +48,21 @@ ENABLED_MODULES=system, netwatch
 	if !cfg.HasModule("system") || !cfg.HasModule("netwatch") || cfg.HasModule("unknown") {
 		t.Fatalf("unexpected modules: %v", cfg.EnabledModules)
 	}
+
+	// Validate rejects malformed proxy/API URLs.
+	bad := cfg
+	bad.ProxyURL = "not-a-url"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("expected error for invalid TG_PROXY")
+	}
+	bad = cfg
+	bad.APIURL = "ftp://example.com"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("expected error for invalid TG_API_URL")
+	}
+
+	// Double-quoted escaped characters should unquote cleanly.
+	if got := unquote(`"http://user:p\"a\\ss@127.0.0.1:8080"`); got != `http://user:p"a\ss@127.0.0.1:8080` {
+		t.Fatalf("unexpected unquote result: %q", got)
+	}
 }

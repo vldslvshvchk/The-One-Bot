@@ -1,6 +1,7 @@
 package netwatch
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -100,5 +101,38 @@ func TestStoreSetAlias(t *testing.T) {
 	rec, err = s2.SetAlias(mac, "")
 	if err != nil || rec.Alias != "" || rec.EffectiveName() != mac {
 		t.Fatalf("expected cleared alias, got %+v err=%v", rec, err)
+	}
+}
+
+func TestPruneOldDevicesLocked(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i := 0; i < maxDevices+20; i++ {
+		mac := fmt.Sprintf("02:00:00:00:%02x:%02x", i/256, i%256)
+		s.state.Devices[mac] = DeviceRecord{
+			MAC:      mac,
+			Online:   false,
+			LastSeen: now.Add(-time.Duration(i) * time.Hour),
+		}
+	}
+	// Preserve muted, aliased, and online devices even if very old.
+	s.state.Devices["aa:00:00:00:00:01"] = DeviceRecord{MAC: "aa:00:00:00:00:01", Muted: true, LastSeen: now.Add(-365 * 24 * time.Hour)}
+	s.state.Devices["aa:00:00:00:00:02"] = DeviceRecord{MAC: "aa:00:00:00:00:02", Alias: "Keep", LastSeen: now.Add(-365 * 24 * time.Hour)}
+	s.state.Devices["aa:00:00:00:00:03"] = DeviceRecord{MAC: "aa:00:00:00:00:03", Online: true, LastSeen: now.Add(-365 * 24 * time.Hour)}
+
+	if !s.pruneOldDevicesLocked(now) {
+		t.Fatal("expected pruneOldDevicesLocked to remove stale entries")
+	}
+	if len(s.state.Devices) > maxDevices {
+		t.Fatalf("expected <= %d devices after prune, got %d", maxDevices, len(s.state.Devices))
+	}
+	for _, keep := range []string{"aa:00:00:00:00:01", "aa:00:00:00:00:02", "aa:00:00:00:00:03"} {
+		if _, ok := s.state.Devices[keep]; !ok {
+			t.Fatalf("expected protected device %s to be preserved", keep)
+		}
 	}
 }

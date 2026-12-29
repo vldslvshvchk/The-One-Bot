@@ -16,6 +16,18 @@ cleanup() {
     rm -rf "$TMP_DIR"
 }
 
+quote_env_val() {
+    case "$1" in
+        *\'*)
+            _esc=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g')
+            printf '"%s"' "$_esc"
+            ;;
+        *)
+            printf "'%s'" "$1"
+            ;;
+    esac
+}
+
 prompt_read() {
     _prompt="$1"
     _var_name="$2"
@@ -116,9 +128,13 @@ main() {
     if command -v sha256sum >/dev/null 2>&1; then
         echo "Verifying checksum..."
         download "${BASE_URL}/checksums.txt" "$TMP_DIR/checksums.txt"
-        _expected=$(awk -v f="$ARCHIVE" '$2==f {print $1}' "$TMP_DIR/checksums.txt")
+        _expected=$(awk -v f="$ARCHIVE" '{n=$2; sub(/^\*/, "", n); if (n==f) print $1}' "$TMP_DIR/checksums.txt")
         _actual=$(sha256sum "$TMP_DIR/$ARCHIVE" | awk '{print $1}')
-        if [ -n "$_expected" ] && [ "$_expected" != "$_actual" ]; then
+        if [ -z "$_expected" ]; then
+            echo "Checksum entry for $ARCHIVE not found in checksums.txt!" >&2
+            exit 1
+        fi
+        if [ "$_expected" != "$_actual" ]; then
             echo "Checksum mismatch! expected=$_expected actual=$_actual" >&2
             exit 1
         fi
@@ -163,10 +179,10 @@ main() {
         fi
 
         cat > "$CONF" <<EOF
-TG_BOT_TOKEN='${_token}'
-TG_CHAT_ID='${_chat_id}'
+TG_BOT_TOKEN=$(quote_env_val "$_token")
+TG_CHAT_ID=$(quote_env_val "$_chat_id")
 DISABLE_IPV6=true
-TG_PROXY='${_proxy}'
+TG_PROXY=$(quote_env_val "$_proxy")
 TG_ROUTE_MODE=auto
 TG_FWMARK=''
 TG_INTERFACES=''

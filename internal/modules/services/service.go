@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
 )
 
 // CompanionDef describes an optional companion daemon shown on a service card.
@@ -188,25 +190,25 @@ func CheckStatus(ctx context.Context, def ServiceDef) Status {
 }
 
 // Restart restarts the given external service using its init script (or AltCLI fallback).
-// Uses a detached timeout context so the command completes even during brief network blips.
-func Restart(def ServiceDef) (string, error) {
+// Respects parent context cancellation with an upper 30-second timeout.
+func Restart(ctx context.Context, def ServiceDef) (string, error) {
 	if !IsInstalled(def) {
 		return "", fmt.Errorf("сервис %s не установлен", def.Name)
 	}
 
 	var cmd *exec.Cmd
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	switch {
 	case fileExists(def.InitScript):
-		cmd = exec.CommandContext(ctx, "/bin/sh", def.InitScript, "restart")
+		cmd = exec.CommandContext(runCtx, "/bin/sh", def.InitScript, "restart")
 	case fileExists(def.AltCLI):
-		cmd = exec.CommandContext(ctx, def.AltCLI, "restart")
+		cmd = exec.CommandContext(runCtx, def.AltCLI, "restart")
 	default:
 		return "", fmt.Errorf("не найден init-скрипт для %s", def.Name)
 	}
-	cmd.Env = envWithoutLDLibraryPath()
+	cmd.Env = sysutil.EnvWithoutLDLibraryPath()
 
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -216,16 +218,17 @@ func Restart(def ServiceDef) (string, error) {
 	return strings.TrimSpace(out.String()), err
 }
 
-// Install runs the service's configured InstallCmd inside a detached 3-minute timeout.
-func Install(def ServiceDef) (string, error) {
+// Install runs the service's configured InstallCmd with a 3-minute timeout,
+// cancelling cleanly when ctx is cancelled.
+func Install(ctx context.Context, def ServiceDef) (string, error) {
 	if def.InstallCmd == "" {
 		return "", fmt.Errorf("автоустановка для %s не настроена", def.Name)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	runCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", def.InstallCmd)
-	cmd.Env = envWithoutLDLibraryPath()
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", def.InstallCmd)
+	cmd.Env = sysutil.EnvWithoutLDLibraryPath()
 
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -249,7 +252,7 @@ func readVersion(ctx context.Context, bin, arg string) string {
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, bin, arg)
-	cmd.Env = envWithoutLDLibraryPath()
+	cmd.Env = sysutil.EnvWithoutLDLibraryPath()
 	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
 		return ""
@@ -262,20 +265,5 @@ func parseVersionOutput(raw string) string {
 	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
 		line = strings.TrimSpace(line[:idx])
 	}
-	if len(line) > 48 {
-		line = line[:48]
-	}
-	return line
-}
-
-func envWithoutLDLibraryPath() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env))
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "LD_LIBRARY_PATH=") {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return out
+	return sysutil.TruncateRunes(line, 48)
 }

@@ -9,6 +9,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
+)
+
+const (
+	maxDevices       = 500
+	staleDeviceAfter = 30 * 24 * time.Hour
 )
 
 // DeviceRecord stores persistent metadata for a seen client.
@@ -138,11 +145,38 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
+	return sysutil.WriteFileAtomic(s.path, data, 0o600)
+}
+
+// pruneOldDevicesLocked bounds Devices so randomized guest MACs cannot grow netwatch.json forever.
+// Online, muted, and aliased devices are always preserved.
+func (s *Store) pruneOldDevicesLocked(now time.Time) bool {
+	if len(s.state.Devices) <= maxDevices {
+		return false
 	}
-	return os.Rename(tmp, s.path)
+	var candidates []DeviceRecord
+	for _, d := range s.state.Devices {
+		if d.Online || d.Muted || strings.TrimSpace(d.Alias) != "" {
+			continue
+		}
+		candidates = append(candidates, d)
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].LastSeen.Before(candidates[j].LastSeen)
+	})
+	removed := false
+	for _, d := range candidates {
+		if len(s.state.Devices) <= maxDevices && now.Sub(d.LastSeen) < staleDeviceAfter {
+			break
+		}
+		delete(s.state.Devices, d.MAC)
+		delete(s.pending, d.MAC)
+		removed = true
+	}
+	return removed
 }
 
 // Snapshot returns copies of known devices and recent history (newest first).

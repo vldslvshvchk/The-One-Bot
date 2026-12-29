@@ -19,6 +19,7 @@ type Module struct {
 	defByID    map[string]ServiceDef
 	mu         sync.Mutex
 	installing map[string]bool
+	restarting map[string]bool
 }
 
 // New creates an external services module with the provided service definitions.
@@ -34,6 +35,7 @@ func New(defs []ServiceDef) *Module {
 		defs:       defs,
 		defByID:    byID,
 		installing: make(map[string]bool),
+		restarting: make(map[string]bool),
 	}
 }
 
@@ -50,6 +52,20 @@ func (m *Module) Start(_ context.Context, _ bot.Notifier) {}
 func (m *Module) HandleCommand(ctx context.Context, _, _ string) (string, *telegram.InlineKeyboard, error) {
 	text, kb := m.renderList(ctx)
 	return text, kb, nil
+}
+
+// IsAsyncCallback marks slow service restarts and installs to run off the polling goroutine.
+func (m *Module) IsAsyncCallback(action string) bool {
+	return strings.HasPrefix(action, "restart:") || strings.HasPrefix(action, "install_yes:")
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
 }
 
 func (m *Module) HandleCallback(ctx context.Context, action string) (bot.CallbackResult, error) {
@@ -73,7 +89,20 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		if !ok {
 			return bot.CallbackResult{}, fmt.Errorf("сервис не найден")
 		}
-		out, err := Restart(def)
+		m.mu.Lock()
+		if m.restarting[id] {
+			m.mu.Unlock()
+			return bot.CallbackResult{Toast: "Перезапуск уже выполняется", Alert: true}, nil
+		}
+		m.restarting[id] = true
+		m.mu.Unlock()
+		defer func() {
+			m.mu.Lock()
+			delete(m.restarting, id)
+			m.mu.Unlock()
+		}()
+
+		out, err := Restart(ctx, def)
 		if err != nil {
 			msg := err.Error()
 			if out != "" {
@@ -81,7 +110,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			}
 			return bot.CallbackResult{}, fmt.Errorf("%s", msg)
 		}
-		time.Sleep(1500 * time.Millisecond)
+		sleepCtx(ctx, 1500*time.Millisecond)
 		text, kb := m.renderService(ctx, def)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: def.Name + " перезапущен"}, nil
 
@@ -126,7 +155,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			m.mu.Unlock()
 		}()
 
-		out, err := Install(def)
+		out, err := Install(ctx, def)
 		if err != nil {
 			msg := fmt.Sprintf("❌ <b>Не удалось установить %s</b>\n\n<code>%s</code>",
 				html.EscapeString(def.Name), html.EscapeString(err.Error()))
@@ -141,7 +170,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			return bot.CallbackResult{Text: msg, Keyboard: kb, Toast: "Ошибка установки", Alert: true}, nil
 		}
 
-		time.Sleep(1500 * time.Millisecond)
+		sleepCtx(ctx, 1500*time.Millisecond)
 		text, kb := m.renderService(ctx, def)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: def.Name + " установлен"}, nil
 

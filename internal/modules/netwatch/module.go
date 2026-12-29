@@ -13,10 +13,14 @@ import (
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
 	"github.com/vldslvshvchk/The-One-Bot/internal/ndmc"
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
 	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
 )
 
-const pageSize = 8
+const (
+	pageSize         = 8
+	pendingRenameTTL = 5 * time.Minute
+)
 
 // Config holds runtime parameters for Net Watch.
 type Config struct {
@@ -29,11 +33,12 @@ type Config struct {
 
 // Module implements /net client monitoring, history, and notifications.
 type Module struct {
-	ndmc          *ndmc.Client
-	store         *Store
-	cfg           Config
-	mu            sync.Mutex
-	pendingRename string
+	ndmc            *ndmc.Client
+	store           *Store
+	cfg             Config
+	mu              sync.Mutex
+	pendingRename   string
+	pendingRenameAt time.Time
 }
 
 // New initializes a Net Watch module.
@@ -219,6 +224,9 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 		}
 	}
 
+	if m.store.pruneOldDevicesLocked(now) {
+		dirty = true
+	}
 	if dirty {
 		if err := m.store.saveLocked(); err != nil {
 			log.Printf("netwatch save failed: %v", err)
@@ -372,6 +380,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		}
 		m.mu.Lock()
 		m.pendingRename = mac
+		m.pendingRenameAt = time.Now()
 		m.mu.Unlock()
 		stored, _ := m.store.GetDevice(mac)
 		msg := fmt.Sprintf(
@@ -389,9 +398,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 
 	case strings.HasPrefix(action, "rename_cancel:"):
 		mac := strings.ToLower(strings.TrimPrefix(action, "rename_cancel:"))
-		m.mu.Lock()
-		m.pendingRename = ""
-		m.mu.Unlock()
+		m.CancelInput()
 		text, kb := m.renderDevice(ctx, mac)
 		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: "Отменено"}, nil
 
@@ -400,16 +407,31 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 	}
 }
 
+// CancelInput clears any pending device rename prompt.
+func (m *Module) CancelInput() {
+	m.mu.Lock()
+	m.pendingRename = ""
+	m.pendingRenameAt = time.Time{}
+	m.mu.Unlock()
+}
+
 func (m *Module) HandleText(ctx context.Context, text string) (bool, string, *telegram.InlineKeyboard, error) {
 	m.mu.Lock()
 	mac := m.pendingRename
+	askedAt := m.pendingRenameAt
 	m.pendingRename = ""
+	m.pendingRenameAt = time.Time{}
 	m.mu.Unlock()
 	if mac == "" {
 		return false, "", nil, nil
 	}
-
+	if !askedAt.IsZero() && time.Since(askedAt) > pendingRenameTTL {
+		return false, "", nil, nil
+	}
 	alias := strings.TrimSpace(text)
+	if alias == "" {
+		return false, "", nil, nil
+	}
 	if alias == "-" {
 		alias = ""
 	}
@@ -584,10 +606,20 @@ func (m *Module) renderList(ctx context.Context, mode string, page int) (string,
 }
 
 func (m *Module) renderDevice(ctx context.Context, mac string) (string, *telegram.InlineKeyboard) {
-	live, _ := m.ndmc.ListHosts(ctx)
+	live, liveErr := m.ndmc.ListHosts(ctx)
 	h, isLive := live[mac]
 	stored, hasStored := m.store.GetDevice(mac)
 
+	if liveErr != nil && !hasStored {
+		return fmt.Sprintf("⚠️ Не удалось запросить данные устройства <code>%s</code>:\n<code>%s</code>",
+				html.EscapeString(mac), html.EscapeString(liveErr.Error())),
+			&telegram.InlineKeyboard{
+				InlineKeyboard: [][]telegram.InlineButton{
+					{{Text: "🔄 Повторить", CallbackData: "netwatch:dev:" + mac}},
+					{{Text: "⬅️ К списку", CallbackData: "netwatch:list:on:0"}},
+				},
+			}
+	}
 	if !isLive && !hasStored {
 		return fmt.Sprintf("Устройство <code>%s</code> не найдено.", html.EscapeString(mac)),
 			&telegram.InlineKeyboard{
@@ -607,7 +639,9 @@ func (m *Module) renderDevice(ctx context.Context, mac string) (string, *telegra
 
 	var sb strings.Builder
 	status := "⚪ Офлайн"
-	if isLive && h.Active {
+	if liveErr != nil {
+		status = "⚠️ Статус неизвестен (ошибка ndmc)"
+	} else if isLive && h.Active {
 		status = "🟢 Онлайн"
 	}
 	fmt.Fprintf(&sb, "<b>%s</b>\n%s\n\n", html.EscapeString(name), status)
@@ -819,11 +853,7 @@ func formatEvent(ev Event) string {
 }
 
 func truncate(s string, maxRunes int) string {
-	r := []rune(s)
-	if len(r) <= maxRunes {
-		return s
-	}
-	return string(r[:maxRunes-1]) + "…"
+	return sysutil.TruncateRunes(s, maxRunes)
 }
 
 func formatUptime(sec int64) string {

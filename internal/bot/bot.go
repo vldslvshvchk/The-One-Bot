@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
 	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
 )
 
@@ -114,10 +115,17 @@ func (b *Bot) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
+			var apiErr *telegram.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == 401 {
+				return fmt.Errorf("telegram unauthorized (check TG_BOT_TOKEN): %w", err)
+			}
 			failures++
 			log.Printf("getUpdates error (%d): %v (route=%s, retry in %s)", failures, err, b.tg.RouteLabel(), backoff)
 			if failures >= 3 && b.selectRouteFn != nil {
 				if label, selErr := b.selectRouteFn(ctx); selErr != nil {
+					if errors.As(selErr, &apiErr) && apiErr.Code == 401 {
+						return fmt.Errorf("telegram unauthorized (check TG_BOT_TOKEN): %w", selErr)
+					}
 					log.Printf("route re-selection failed: %v", selErr)
 				} else {
 					log.Printf("switched Telegram route: %s", label)
@@ -126,17 +134,10 @@ func (b *Bot) Run(ctx context.Context) error {
 					continue
 				}
 			}
-			select {
-			case <-time.After(backoff):
-			case <-ctx.Done():
+			if err := waitCtx(ctx, backoff); err != nil {
 				return nil
 			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-				if backoff > 30*time.Second {
-					backoff = 30 * time.Second
-				}
-			}
+			backoff = nextBackoff(backoff)
 			continue
 		}
 		failures = 0
@@ -231,6 +232,9 @@ func (b *Bot) handleMessage(ctx context.Context, msg *telegram.Message) {
 	}
 
 	text := strings.TrimSpace(msg.Text)
+	if text == "" {
+		return
+	}
 	if !strings.HasPrefix(text, "/") {
 		for _, m := range b.modules {
 			ih, ok := m.(InputHandler)
@@ -252,6 +256,13 @@ func (b *Bot) handleMessage(ctx context.Context, msg *telegram.Message) {
 			return
 		}
 		return
+	}
+
+	// Any slash command cancels pending free-text prompts (e.g. device rename).
+	for _, m := range b.modules {
+		if ic, ok := m.(InputCanceller); ok {
+			ic.CancelInput()
+		}
 	}
 
 	parts := strings.Fields(text)
@@ -333,14 +344,40 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 		return
 	}
 
-	res, err := mod.HandleCallback(ctx, action)
-	if err != nil {
-		log.Printf("module %s callback %q failed: %v", modName, action, err)
-		_ = b.tg.AnswerCallback(ctx, q.ID, "Ошибка: "+err.Error(), true)
+	if ac, ok := mod.(AsyncCallback); ok && ac.IsAsyncCallback(action) {
+		_ = b.tg.AnswerCallback(ctx, q.ID, "Выполняется…", false)
+		chatID := q.Message.Chat.ID
+		msgID := q.Message.MessageID
+		go func() {
+			res, err := mod.HandleCallback(ctx, action)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				log.Printf("module %s async callback %q failed: %v", modName, action, err)
+				errText := fmt.Sprintf("⚠️ Ошибка: <code>%s</code>", html.EscapeString(sysutil.TruncateRunes(err.Error(), 600)))
+				if editErr := b.tg.EditMessageText(ctx, chatID, msgID, errText, b.backToMenuKeyboard()); editErr != nil {
+					log.Printf("edit error message for %s:%s failed: %v", modName, action, editErr)
+				}
+				return
+			}
+			if res.Text != "" {
+				if err := b.tg.EditMessageText(ctx, chatID, msgID, res.Text, res.Keyboard); err != nil {
+					log.Printf("edit message for %s:%s failed: %v", modName, action, err)
+				}
+			}
+		}()
 		return
 	}
 
-	_ = b.tg.AnswerCallback(ctx, q.ID, res.Toast, res.Alert)
+	res, err := mod.HandleCallback(ctx, action)
+	if err != nil {
+		log.Printf("module %s callback %q failed: %v", modName, action, err)
+		_ = b.tg.AnswerCallback(ctx, q.ID, sysutil.TruncateRunes("Ошибка: "+err.Error(), 200), true)
+		return
+	}
+
+	_ = b.tg.AnswerCallback(ctx, q.ID, sysutil.TruncateRunes(res.Toast, 200), res.Alert)
 	if res.Text != "" {
 		if err := b.tg.EditMessageText(ctx, q.Message.Chat.ID, q.Message.MessageID, res.Text, res.Keyboard); err != nil {
 			log.Printf("edit message for %s:%s failed: %v", modName, action, err)

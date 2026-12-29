@@ -218,6 +218,8 @@ func readCPUTemp() string {
 	if err != nil {
 		return ""
 	}
+	maxVal := 0.0
+	found := false
 	for _, path := range matches {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -230,11 +232,15 @@ func readCPUTemp() string {
 		if val > 1000 {
 			val /= 1000.0
 		}
-		if val >= 10 && val <= 130 {
-			return fmt.Sprintf("%.1f°C", val)
+		if val >= 10 && val <= 130 && (!found || val > maxVal) {
+			maxVal = val
+			found = true
 		}
 	}
-	return ""
+	if !found {
+		return ""
+	}
+	return fmt.Sprintf("%.1f°C", maxVal)
 }
 
 func readWiFiTempHwmon() string {
@@ -242,6 +248,8 @@ func readWiFiTempHwmon() string {
 	if err != nil {
 		return ""
 	}
+	maxVal := 0.0
+	found := false
 	for _, dir := range matches {
 		nameRaw, err := os.ReadFile(filepath.Join(dir, "name"))
 		if err != nil {
@@ -263,12 +271,16 @@ func readWiFiTempHwmon() string {
 			if val > 1000 {
 				val /= 1000.0
 			}
-			if val >= 10 && val <= 130 {
-				return fmt.Sprintf("%.0f°C", val)
+			if val >= 10 && val <= 130 && (!found || val > maxVal) {
+				maxVal = val
+				found = true
 			}
 		}
 	}
-	return ""
+	if !found {
+		return ""
+	}
+	return fmt.Sprintf("%.0f°C", maxVal)
 }
 
 func readSwapKB() (totalKB, freeKB uint64) {

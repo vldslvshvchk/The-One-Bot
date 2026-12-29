@@ -7,8 +7,8 @@
 ## Возможности
 
 - **🖥 Система (`/sys`)**
-  - Подробная сводка в стиле системного монитора: дата, аптайм, модель/`hw_id`, External/Local IP, прошивка и архитектура, CPU, температура CPU, ядра, диск (`/opt`), Memory, Swap, Load Average, число процессов, активные SSH-подключения, время последней загрузки, число установленных и обновляемых пакетов `opkg`, версия Entware
-  - Блок **Running services** со статусом, версией пакета и потреблением RAM (`hrweb`, `hrneo`, `hrdns`, `xray`, `sing-box`, `AdGuardHome`, `wg-obfuscator`)
+  - Подробная сводка в стиле системного монитора: дата, аптайм, модель/`hw_id`, External/Local IP, прошивка и архитектура, CPU, температура CPU и Wi-Fi модулей (`WifiMaster` / `hwmon`), ядра, диск (`/opt`), Memory, Swap, Load Average, число процессов, активные SSH-подключения, время последней загрузки, число установленных и обновляемых пакетов `opkg`, версия Entware
+  - Блок **Running services** со статусом, версией пакета и потреблением RAM (показываются только установленные или запущенные службы из списка: `hrweb`, `hrneo`, `hrdns`, `xray`, `sing-box`, `AdGuardHome`, `wg-obfuscator`)
   - Уведомление при перезагрузке роутера (по смене `/proc/sys/kernel/random/boot_id`, с переключателем вкл/выкл — не срабатывает при обычном перезапуске или обновлении бота)
   - Обновление карточки и перезагрузка роутера с подтверждением
 - **📡 Клиенты сети (`/net`)**
@@ -23,6 +23,7 @@
   - Кнопки **Включить**, **Выключить** и **Переподключить** (автоматически `down` → пауза 2 сек → `up`)
 - **🧩 Внешние сервисы (`/services`)**
   - Статус и перезапуск сторонних служб Entware (пока добавлен **HydraRoute Neo**, включая статус связанных служб `HRweb` и `HRdns`, версию и PID)
+  - Если сервис не установлен — предлагается пошаговая установка с подтверждением и напоминанием о зависимостях
 - **⬆️ Обновление (`/update`)**
   - Автоматическая проверка новых релизов на GitHub (по умолчанию раз в 6 часов) с уведомлением и кнопкой «Обновить»
   - Ручная проверка через `/update`
@@ -32,6 +33,8 @@
   - Строгая авторизация по `TG_CHAT_ID`
   - Маскирование токена в логах ошибок
   - Очистка `LD_LIBRARY_PATH` при вызове `/bin/ndmc`
+  - Автоопределение часового пояса роутера (`/opt/etc/localtime`, `ndmc show clock`, POSIX `TZ`) со встроенной базой `time/tzdata`
+  - Ожидание сети/VPN на старте (не завершается при раннем запуске до поднятия интернета; останавливается только на `401` или `stop`)
   - Атомарное сохранение JSON-истории (`.tmp` → `rename`) с защитой от лишних записей на USB-флеш
   - **Автоподбор маршрута к Telegram без правки маршрутов роутера** (`TG_ROUTE_MODE=auto`):
     работает на уровне сокетов самого бота (`SO_MARK` для политик доступа / `SO_BINDTODEVICE` для `UP`-туннелей).
@@ -54,10 +57,11 @@
 ```text
 cmd/the-one-bot/main.go          — точка входа (run, check, version)
 internal/config/                 — чтение и валидация config.env
-internal/ndmc/                   — обёртка /bin/ndmc + парсеры show version/system/ip hotspot
+internal/ndmc/                   — обёртка /bin/ndmc + парсеры show version/system/ip hotspot/interface/clock
+internal/netroute/               — автоподбор исходящего маршрута (SO_MARK / SO_BINDTODEVICE)
 internal/telegram/               — клиент Telegram Bot API (stdlib net/http)
 internal/bot/                    — интерфейс Module, роутер команд и callback-кнопок
-internal/modules/system/         — модуль /sys
+internal/modules/system/         — модуль /sys (метрики, температура, ребут-уведомления)
 internal/modules/netwatch/       — модуль /net + JSON-хранилище
 internal/modules/vpn/            — модуль /vpn (статус, уведомления, вкл/выкл/переподключение)
 internal/modules/services/       — модуль /services (внешние сервисы, HydraRoute Neo)
@@ -66,6 +70,7 @@ scripts/S98theonebot             — init-скрипт Entware
 scripts/install.sh               — установщик из GitHub Releases с проверкой sha256
 scripts/uninstall.sh             — полное удаление
 .github/workflows/release.yml    — автосборка для mipsle/mips/arm64/armv7/amd64
+.github/workflows/pages.yml      — публикация короткой ссылки install.sh на GitHub Pages
 ```
 
 ## Установка и обновление
@@ -132,6 +137,14 @@ make build-all
 ## Добавление нового модуля
 
 Создай пакет в `internal/modules/<name>/`, реализуй интерфейс `bot.Module` (`Name`, `Title`, `Commands`, `Start`, `HandleCommand`, `HandleCallback`) и зарегистрируй его в `cmd/the-one-bot/main.go`.
+
+## Вдохновение и благодарности
+
+При разработке использовались идеи и справочные подходы из следующих проектов:
+
+- **[zootsman/router-bot](https://github.com/zootsman/router-bot)** — общая концепция модульного Telegram-бота для роутеров, команды `/sys`, `/net`, `/update`, сценарий автообновления и разбор вывода `ndmc`.
+- **[Ground-Zerro/HydraRoute](https://github.com/Ground-Zerro/HydraRoute/tree/main/Neo)** — формат установки одной командой (`curl ... | sh`), а также интеграция отображения статуса, перезапуска и установки **HydraRoute Neo** (включая `HRweb` и `HRdns`).
+- **[genaRijoff/keenetinfo](https://github.com/genaRijoff/keenetinfo)** — оформление сводки состояния роутера `/sys`, блок `Running services` (статус, версия, потребление RAM) и определение температуры Wi-Fi модулей (`WifiMaster` / `hwmon`).
 
 ## Отказ от ответственности
 

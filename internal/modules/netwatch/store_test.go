@@ -1,6 +1,9 @@
 package netwatch
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestStoreSetMutedPersists(t *testing.T) {
 	dir := t.TempDir()
@@ -21,11 +24,59 @@ func TestStoreSetMutedPersists(t *testing.T) {
 	if !ok || !dev.Muted {
 		t.Fatalf("expected persisted muted=true, got ok=%v dev=%+v", ok, dev)
 	}
+	if len(s2.MutedDevices()) != 1 {
+		t.Fatalf("expected 1 muted device, got %d", len(s2.MutedDevices()))
+	}
 	if _, err := s2.SetMuted(mac, false); err != nil {
 		t.Fatalf("SetMuted(false) failed: %v", err)
 	}
 	dev, _ = s2.GetDevice(mac)
 	if dev.Muted {
 		t.Fatalf("expected muted=false after unmute")
+	}
+	if len(s2.MutedDevices()) != 0 {
+		t.Fatalf("expected 0 muted devices, got %d", len(s2.MutedDevices()))
+	}
+}
+
+func TestQuietHoursActiveAndPersist(t *testing.T) {
+	atHour := func(h int) time.Time {
+		return time.Date(2026, 12, 29, h, 30, 0, 0, time.Local)
+	}
+
+	overnight := QuietHours{Enabled: true, StartHour: 23, EndHour: 8}
+	if !overnight.Active(atHour(23)) || !overnight.Active(atHour(3)) || overnight.Active(atHour(8)) || overnight.Active(atHour(15)) {
+		t.Fatalf("unexpected overnight quiet hours behavior")
+	}
+
+	daytime := QuietHours{Enabled: true, StartHour: 9, EndHour: 17}
+	if !daytime.Active(atHour(10)) || daytime.Active(atHour(17)) || daytime.Active(atHour(2)) {
+		t.Fatalf("unexpected daytime quiet hours behavior")
+	}
+
+	same := QuietHours{Enabled: true, StartHour: 12, EndHour: 12}
+	if same.Active(atHour(12)) {
+		t.Fatal("equal start/end should not mute 24/7")
+	}
+
+	dir := t.TempDir()
+	s, err := NewStore(dir, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.SetQuietHours(QuietHours{Enabled: true, StartHour: -1, EndHour: 25})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.StartHour != 23 || saved.EndHour != 1 {
+		t.Fatalf("expected wrapped hours 23..1, got %d..%d", saved.StartHour, saved.EndHour)
+	}
+	s2, err := NewStore(dir, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s2.GetQuietHours()
+	if !got.Enabled || got.StartHour != 23 || got.EndHour != 1 {
+		t.Fatalf("unexpected reloaded quiet hours: %+v", got)
 	}
 }

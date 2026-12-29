@@ -421,12 +421,21 @@ func ParseOpkgStatus(content string) (versions map[string]string, count int) {
 }
 
 func readUpgradableCount(ctx context.Context) (int, bool) {
+	list, err := ReadUpgradableList(ctx)
+	if err != nil {
+		return 0, false
+	}
+	return len(list), true
+}
+
+// ReadUpgradableList returns lines from `opkg list-upgradable` (local cache, no network).
+func ReadUpgradableList(ctx context.Context) ([]string, error) {
 	opkg := "/opt/bin/opkg"
 	if _, err := os.Stat(opkg); err != nil {
 		var lookErr error
 		opkg, lookErr = exec.LookPath("opkg")
 		if lookErr != nil {
-			return 0, false
+			return nil, lookErr
 		}
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -436,15 +445,16 @@ func readUpgradableCount(ctx context.Context) (int, bool) {
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return 0, false
+		return nil, err
 	}
-	count := 0
+	var list []string
 	for _, line := range strings.Split(out.String(), "\n") {
-		if strings.TrimSpace(line) != "" {
-			count++
+		line = strings.TrimSpace(line)
+		if line != "" {
+			list = append(list, line)
 		}
 	}
-	return count, true
+	return list, nil
 }
 
 func scanProc(procDir string) (total int, svcRSS map[string]uint64) {

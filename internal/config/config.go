@@ -24,6 +24,8 @@ type Config struct {
 	NDMCPath           string
 	DataDir            string
 	DiskPath           string
+	LogPath            string
+	RouterName         string
 	NetPollInterval    int
 	NetOfflineDebounce int
 	NetNotify           bool
@@ -104,6 +106,8 @@ func Load(path string) (Config, error) {
 		NDMCPath:           get("NDMC_PATH", "/bin/ndmc"),
 		DataDir:            get("DATA_DIR", "/opt/the-one-bot/data"),
 		DiskPath:           get("DISK_PATH", "/opt"),
+		LogPath:            get("LOG_PATH", "/opt/var/log/the-one-bot.log"),
+		RouterName:         get("ROUTER_NAME", ""),
 		NetPollInterval:    parseInt(get("NET_POLL_INTERVAL", "20"), 20),
 		NetOfflineDebounce: parseInt(get("NET_OFFLINE_DEBOUNCE", "90"), 90),
 		NetNotify:           parseBool(get("NET_NOTIFY", "true"), true),

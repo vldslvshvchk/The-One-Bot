@@ -94,6 +94,9 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 	var events []Event
 	var notifyEvents []Event
 
+	quietCfg := m.store.GetQuietHours()
+	quietActive := quietCfg.Active(now)
+
 	m.store.mu.Lock()
 	dirty := false
 
@@ -132,7 +135,7 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			if notify {
 				m.store.addEventLocked(ev)
 				events = append(events, ev)
-				if !rec.Muted {
+				if !rec.Muted && !quietActive {
 					notifyEvents = append(notifyEvents, ev)
 				}
 			}
@@ -173,7 +176,7 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			}
 			m.store.addEventLocked(ev)
 			events = append(events, ev)
-			if !rec.Muted {
+			if !rec.Muted && !quietActive {
 				notifyEvents = append(notifyEvents, ev)
 			}
 		}
@@ -207,7 +210,7 @@ func (m *Module) syncOnce(ctx context.Context, notify bool, notifier bot.Notifie
 			}
 			m.store.addEventLocked(ev)
 			events = append(events, ev)
-			if !rec.Muted {
+			if !rec.Muted && !quietActive {
 				notifyEvents = append(notifyEvents, ev)
 			}
 		}
@@ -264,6 +267,53 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 
 	case action == "history":
 		text, kb := m.renderHistory()
+		return bot.CallbackResult{Text: text, Keyboard: kb}, nil
+
+	case action == "muted":
+		text, kb := m.renderMuted()
+		return bot.CallbackResult{Text: text, Keyboard: kb}, nil
+
+	case action == "quiet":
+		text, kb := m.renderQuiet()
+		return bot.CallbackResult{Text: text, Keyboard: kb}, nil
+
+	case action == "quiet_toggle":
+		q := m.store.GetQuietHours()
+		q.Enabled = !q.Enabled
+		if _, err := m.store.SetQuietHours(q); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		toast := "Тихие часы выключены"
+		if q.Enabled {
+			toast = "Тихие часы включены"
+		}
+		text, kb := m.renderQuiet()
+		return bot.CallbackResult{Text: text, Keyboard: kb, Toast: toast}, nil
+
+	case strings.HasPrefix(action, "quiet_s:"):
+		delta, err := strconv.Atoi(strings.TrimPrefix(action, "quiet_s:"))
+		if err != nil {
+			return bot.CallbackResult{}, err
+		}
+		q := m.store.GetQuietHours()
+		q.StartHour += delta
+		if _, err := m.store.SetQuietHours(q); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		text, kb := m.renderQuiet()
+		return bot.CallbackResult{Text: text, Keyboard: kb}, nil
+
+	case strings.HasPrefix(action, "quiet_e:"):
+		delta, err := strconv.Atoi(strings.TrimPrefix(action, "quiet_e:"))
+		if err != nil {
+			return bot.CallbackResult{}, err
+		}
+		q := m.store.GetQuietHours()
+		q.EndHour += delta
+		if _, err := m.store.SetQuietHours(q); err != nil {
+			return bot.CallbackResult{}, err
+		}
+		text, kb := m.renderQuiet()
 		return bot.CallbackResult{Text: text, Keyboard: kb}, nil
 
 	case strings.HasPrefix(action, "dev:"):
@@ -449,9 +499,19 @@ func (m *Module) renderList(ctx context.Context, mode string, page int) (string,
 		switchLabel = fmt.Sprintf("🟢 Онлайн (%d)", len(online))
 	}
 
+	mutedCount := len(m.store.MutedDevices())
+	quietLabel := "🌙 Тихие часы"
+	if q := m.store.GetQuietHours(); q.Enabled {
+		quietLabel = fmt.Sprintf("🌙 %02d–%02d", q.StartHour, q.EndHour)
+	}
+
 	rows = append(rows, []telegram.InlineButton{
 		{Text: switchLabel, CallbackData: "netwatch:list:" + switchMode + ":0"},
 		{Text: "📜 История", CallbackData: "netwatch:history"},
+	})
+	rows = append(rows, []telegram.InlineButton{
+		{Text: fmt.Sprintf("🔕 Заглушенные (%d)", mutedCount), CallbackData: "netwatch:muted"},
+		{Text: quietLabel, CallbackData: "netwatch:quiet"},
 	})
 	rows = append(rows, []telegram.InlineButton{
 		{Text: "🔄 Обновить", CallbackData: fmt.Sprintf("netwatch:list:%s:%d", mode, page)},
@@ -605,6 +665,70 @@ func (m *Module) renderHistory() (string, *telegram.InlineKeyboard) {
 				{Text: "🔄 Обновить", CallbackData: "netwatch:history"},
 				{Text: "⬅️ К списку", CallbackData: "netwatch:list:on:0"},
 			},
+		},
+	}
+	return sb.String(), kb
+}
+
+func (m *Module) renderMuted() (string, *telegram.InlineKeyboard) {
+	muted := m.store.MutedDevices()
+	var sb strings.Builder
+	sb.WriteString("🔕 <b>Заглушенные клиенты</b>\n\n")
+
+	var rows [][]telegram.InlineButton
+	if len(muted) == 0 {
+		sb.WriteString("<i>Заглушенных клиентов нет</i>")
+	} else {
+		for _, d := range muted {
+			fmt.Fprintf(&sb, "🔕 <b>%s</b> • <code>%s</code>\n", html.EscapeString(d.Name), html.EscapeString(d.MAC))
+			rows = append(rows, []telegram.InlineButton{
+				{Text: "🔔 " + truncate(d.Name, 24), CallbackData: "netwatch:dev:" + d.MAC},
+			})
+		}
+		sb.WriteString("\n<i>Нажми на устройство, чтобы открыть карточку и включить уведомления обратно.</i>")
+	}
+
+	rows = append(rows, []telegram.InlineButton{
+		{Text: "🔄 Обновить", CallbackData: "netwatch:muted"},
+		{Text: "⬅️ К списку", CallbackData: "netwatch:list:on:0"},
+	})
+	return sb.String(), &telegram.InlineKeyboard{InlineKeyboard: rows}
+}
+
+func (m *Module) renderQuiet() (string, *telegram.InlineKeyboard) {
+	q := m.store.GetQuietHours()
+	status := "⚪ Выключены"
+	toggleText := "🔔 Включить"
+	if q.Enabled {
+		status = "🟢 Включены"
+		toggleText = "🔕 Выключить"
+	}
+
+	var sb strings.Builder
+	sb.WriteString("🌙 <b>Тихие часы (уведомления /net)</b>\n\n")
+	fmt.Fprintf(&sb, "Статус: <b>%s</b>\n", status)
+	fmt.Fprintf(&sb, "Интервал: <code>%02d:00 — %02d:00</code>\n", q.StartHour, q.EndHour)
+	if q.Enabled && q.StartHour == q.EndHour {
+		sb.WriteString("\n<i>⚠️ Начало и конец совпадают — тихий режим не действует.</i>\n")
+	} else if q.Active(time.Now()) {
+		sb.WriteString("\n<i>Сейчас действует тихий режим.</i>\n")
+	}
+	sb.WriteString("\n<i>Во время тихих часов отключаются только уведомления о входах/выходах клиентов. История продолжает записываться; ребут роутера и падение VPN приходят всегда.</i>")
+
+	kb := &telegram.InlineKeyboard{
+		InlineKeyboard: [][]telegram.InlineButton{
+			{{Text: toggleText, CallbackData: "netwatch:quiet_toggle"}},
+			{
+				{Text: "−1ч", CallbackData: "netwatch:quiet_s:-1"},
+				{Text: fmt.Sprintf("Начало: %02d:00", q.StartHour), CallbackData: "netwatch:quiet"},
+				{Text: "+1ч", CallbackData: "netwatch:quiet_s:1"},
+			},
+			{
+				{Text: "−1ч", CallbackData: "netwatch:quiet_e:-1"},
+				{Text: fmt.Sprintf("Конец: %02d:00", q.EndHour), CallbackData: "netwatch:quiet"},
+				{Text: "+1ч", CallbackData: "netwatch:quiet_e:1"},
+			},
+			{{Text: "⬅️ К списку", CallbackData: "netwatch:list:on:0"}},
 		},
 	}
 	return sb.String(), kb

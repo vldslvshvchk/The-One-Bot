@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
+	"github.com/vldslvshvchk/The-One-Bot/internal/logutil"
 	"github.com/vldslvshvchk/The-One-Bot/internal/ndmc"
 	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
 )
@@ -17,8 +18,16 @@ import (
 type Module struct {
 	ndmc      *ndmc.Client
 	diskPath  string
+	logPath   string
+	redact    func(string) string
 	state     *State
 	routeInfo func() string
+}
+
+// SetLogSource configures the log file path and optional secret-redaction callback for the Logs view.
+func (m *Module) SetLogSource(path string, redact func(string) string) {
+	m.logPath = path
+	m.redact = redact
 }
 
 // New creates a System module instance.
@@ -164,6 +173,18 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			Text:     m.renderCard(ctx),
 			Keyboard: m.mainKeyboard(),
 			Toast:    "Уведомление о перезагрузке включено",
+		}, nil
+	case "logs":
+		return bot.CallbackResult{
+			Text:     m.renderLogs(),
+			Keyboard: m.subKeyboard("system:logs"),
+			Toast:    "Логи обновлены",
+		}, nil
+	case "upgradable":
+		return bot.CallbackResult{
+			Text:     m.renderUpgradable(ctx),
+			Keyboard: m.subKeyboard("system:upgradable"),
+			Toast:    "Список обновлён",
 		}, nil
 	case "reboot_yes":
 		if err := m.ndmc.Reboot(ctx); err != nil {
@@ -333,6 +354,56 @@ func formatDurationLong(sec int64) string {
 	return strings.Join(parts, " ")
 }
 
+func (m *Module) renderLogs() string {
+	path := m.logPath
+	if path == "" {
+		path = "/opt/var/log/the-one-bot.log"
+	}
+	tail, err := logutil.TailLines(path, 30, 3400)
+	if err != nil {
+		return fmt.Sprintf("📄 <b>Логи бота</b>\n\n⚠️ Не удалось прочитать <code>%s</code>:\n<code>%s</code>",
+			html.EscapeString(path), html.EscapeString(err.Error()))
+	}
+	if m.redact != nil {
+		tail = m.redact(tail)
+	}
+	if strings.TrimSpace(tail) == "" {
+		return "📄 <b>Логи бота</b>\n\n<i>Файл пуст</i>"
+	}
+	return fmt.Sprintf("📄 <b>Логи бота</b> (последние 30 строк)\n<pre>%s</pre>", html.EscapeString(tail))
+}
+
+func (m *Module) renderUpgradable(ctx context.Context) string {
+	list, err := ReadUpgradableList(ctx)
+	if err != nil {
+		return fmt.Sprintf("⬆️ <b>Обновляемые пакеты opkg</b>\n\n⚠️ Не удалось получить список: <code>%s</code>",
+			html.EscapeString(err.Error()))
+	}
+	if len(list) == 0 {
+		return "⬆️ <b>Обновляемые пакеты opkg</b>\n\n✅ Все пакеты актуальны.\n\n<i>Примечание: список сверяется с локальным кэшем opkg.</i>"
+	}
+	const maxShow = 40
+	lines := list
+	suffix := ""
+	if len(lines) > maxShow {
+		suffix = fmt.Sprintf("\n…и ещё %d", len(lines)-maxShow)
+		lines = lines[:maxShow]
+	}
+	return fmt.Sprintf("⬆️ <b>Обновляемые пакеты opkg (%d)</b>\n<pre>%s%s</pre>",
+		len(list), html.EscapeString(strings.Join(lines, "\n")), html.EscapeString(suffix))
+}
+
+func (m *Module) subKeyboard(refreshCallback string) *telegram.InlineKeyboard {
+	return &telegram.InlineKeyboard{
+		InlineKeyboard: [][]telegram.InlineButton{
+			{
+				{Text: "🔄 Обновить", CallbackData: refreshCallback},
+				{Text: "⬅️ К системе", CallbackData: "system:refresh"},
+			},
+		},
+	}
+}
+
 func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
 	notifyBtn := telegram.InlineButton{Text: "🔕 Выкл уведомление о ребуте", CallbackData: "system:reboot_notify_off"}
 	if !m.state.RebootNotifyEnabled() {
@@ -343,6 +414,10 @@ func (m *Module) mainKeyboard() *telegram.InlineKeyboard {
 			{
 				{Text: "🔄 Обновить", CallbackData: "system:refresh"},
 				{Text: "🔁 Перезагрузить", CallbackData: "system:reboot_ask"},
+			},
+			{
+				{Text: "📄 Логи", CallbackData: "system:logs"},
+				{Text: "⬆️ Пакеты opkg", CallbackData: "system:upgradable"},
 			},
 			{notifyBtn},
 			{

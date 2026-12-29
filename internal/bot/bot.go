@@ -17,10 +17,17 @@ type Bot struct {
 	tg            *telegram.Client
 	chatID        int64
 	version       string
+	routerLabel   string
 	modules       []Module
 	modByName     map[string]Module
 	modByCmd      map[string]Module
 	selectRouteFn func(context.Context) (string, error)
+}
+
+// SetRouterLabel configures an optional router name prepended to push notifications
+// so alerts from multiple routers can be told apart immediately.
+func (b *Bot) SetRouterLabel(label string) {
+	b.routerLabel = strings.TrimSpace(label)
 }
 
 // SetRouteSelector registers a callback invoked on startup and after repeated
@@ -50,6 +57,9 @@ func New(tg *telegram.Client, chatID int64, version string, modules []Module) *B
 
 // Send delivers a notification to the authorized chat.
 func (b *Bot) Send(ctx context.Context, text string, kb *telegram.InlineKeyboard) error {
+	if b.routerLabel != "" {
+		text = fmt.Sprintf("🏷 <b>%s</b>\n%s", html.EscapeString(b.routerLabel), text)
+	}
 	_, err := b.tg.SendMessage(ctx, b.chatID, text, kb)
 	return err
 }

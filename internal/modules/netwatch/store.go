@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,9 +34,39 @@ type Event struct {
 	IsNew bool      `json:"is_new,omitempty"`
 }
 
+// QuietHours suppresses connect/disconnect notifications during [StartHour, EndHour).
+type QuietHours struct {
+	Enabled   bool `json:"enabled"`
+	StartHour int  `json:"start_hour"`
+	EndHour   int  `json:"end_hour"`
+}
+
+func defaultQuietHours() QuietHours {
+	return QuietHours{
+		Enabled:   false,
+		StartHour: 23,
+		EndHour:   8,
+	}
+}
+
+// Active reports whether t falls within the quiet-hours window.
+// When StartHour == EndHour, returns false so notifications cannot be muted 24/7 by accident.
+func (q QuietHours) Active(t time.Time) bool {
+	if !q.Enabled || q.StartHour == q.EndHour {
+		return false
+	}
+	h := t.Local().Hour()
+	if q.StartHour < q.EndHour {
+		return h >= q.StartHour && h < q.EndHour
+	}
+	// Overnight window, e.g. 23:00 -> 08:00.
+	return h >= q.StartHour || h < q.EndHour
+}
+
 type storeState struct {
 	Devices map[string]DeviceRecord `json:"devices"`
 	History []Event                 `json:"history"`
+	Quiet   *QuietHours             `json:"quiet,omitempty"`
 }
 
 // Store persists Net Watch state atomically to JSON.
@@ -123,8 +155,23 @@ func (s *Store) GetDevice(mac string) (DeviceRecord, bool) {
 	return d, ok
 }
 
+// MutedDevices returns all muted devices sorted alphabetically by name.
+func (s *Store) MutedDevices() []DeviceRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []DeviceRecord
+	for _, d := range s.state.Devices {
+		if d.Muted {
+			out = append(out, d)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
 // SetMuted updates the per-device notification mute flag and persists it.
-// Returns the new muted state.
 func (s *Store) SetMuted(mac string, muted bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -142,6 +189,31 @@ func (s *Store) SetMuted(mac string, muted bool) (bool, error) {
 		return false, err
 	}
 	return rec.Muted, nil
+}
+
+// GetQuietHours returns the current quiet-hours configuration.
+func (s *Store) GetQuietHours() QuietHours {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Quiet == nil {
+		return defaultQuietHours()
+	}
+	return *s.state.Quiet
+}
+
+// SetQuietHours validates, updates, and persists quiet-hours settings.
+func (s *Store) SetQuietHours(q QuietHours) (QuietHours, error) {
+	q.StartHour = ((q.StartHour % 24) + 24) % 24
+	q.EndHour = ((q.EndHour % 24) + 24) % 24
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := q
+	s.state.Quiet = &v
+	if err := s.saveLocked(); err != nil {
+		return QuietHours{}, err
+	}
+	return v, nil
 }
 
 func (s *Store) addEventLocked(ev Event) {

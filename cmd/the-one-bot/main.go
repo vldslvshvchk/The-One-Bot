@@ -8,11 +8,13 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
 	"github.com/vldslvshvchk/The-One-Bot/internal/config"
+	"github.com/vldslvshvchk/The-One-Bot/internal/logutil"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/netwatch"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/services"
 	"github.com/vldslvshvchk/The-One-Bot/internal/modules/system"
@@ -139,6 +141,12 @@ func run(configPath string) error {
 
 	ndmcClient := ndmc.New(cfg.NDMCPath)
 
+	if rotated, err := logutil.RotateIfNeeded(cfg.LogPath, logutil.DefaultMaxBytes); err != nil {
+		log.Printf("log rotate error: %v", err)
+	} else if rotated {
+		log.Printf("log rotated: %s", cfg.LogPath)
+	}
+
 	tzCtx, tzCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	loc, tzSrc := ndmcClient.DetectLocation(tzCtx)
 	tzCancel()
@@ -146,6 +154,26 @@ func run(configPath string) error {
 		time.Local = loc
 	}
 	log.Printf("timezone: %s (source=%s)", time.Now().Format("MST -07:00"), tzSrc)
+
+	routerLabel := strings.TrimSpace(cfg.RouterName)
+	if routerLabel == "" {
+		infoCtx, infoCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ver := ndmcClient.ReadVersionInfo(infoCtx)
+		infoCancel()
+		switch {
+		case ver.Model != "":
+			routerLabel = ver.Model
+		case ver.Hostname != "":
+			routerLabel = ver.Hostname
+		}
+	}
+
+	redactToken := func(s string) string {
+		if cfg.BotToken == "" {
+			return s
+		}
+		return strings.ReplaceAll(s, cfg.BotToken, "<REDACTED>")
+	}
 
 	var modules []bot.Module
 	if cfg.HasModule("system") {
@@ -155,6 +183,7 @@ func run(configPath string) error {
 			return fmt.Errorf("init system state: %w", err)
 		}
 		sysMod.SetState(sysState)
+		sysMod.SetLogSource(cfg.LogPath, redactToken)
 		sysMod.SetRouteInfo(tg.RouteLabel)
 		modules = append(modules, sysMod)
 	}
@@ -208,7 +237,25 @@ func run(configPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if rotated, err := logutil.RotateIfNeeded(cfg.LogPath, logutil.DefaultMaxBytes); err != nil {
+					log.Printf("log rotate error: %v", err)
+				} else if rotated {
+					log.Printf("log rotated: %s", cfg.LogPath)
+				}
+			}
+		}
+	}()
+
 	b := bot.New(tg, cfg.ChatID, Version, modules)
+	b.SetRouterLabel(routerLabel)
 	b.SetRouteSelector(func(probeCtx context.Context) (string, error) {
 		return selectWorkingRoute(probeCtx, tg, cfg)
 	})

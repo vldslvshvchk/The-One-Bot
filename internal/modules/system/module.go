@@ -216,14 +216,14 @@ func (m *Module) HandleCommand(ctx context.Context, _, _ string) (string, *teleg
 }
 
 func (m *Module) HandleCallback(ctx context.Context, action string) (bot.CallbackResult, error) {
-	switch action {
-	case "refresh":
+	switch {
+	case action == "refresh":
 		return bot.CallbackResult{
 			Text:     m.renderCard(ctx),
 			Keyboard: m.mainKeyboard(),
 			Toast:    "Обновлено",
 		}, nil
-	case "reboot_ask":
+	case action == "reboot_ask":
 		return bot.CallbackResult{
 			Text: "🔁 <b>Перезагрузка роутера</b>\n\nТочно перезагрузить роутер? Связь пропадёт на 1–2 минуты.",
 			Keyboard: &telegram.InlineKeyboard{
@@ -235,7 +235,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 				},
 			},
 		}, nil
-	case "reboot_notify_off":
+	case action == "reboot_notify_off":
 		if err := m.state.SetRebootNotify(false); err != nil {
 			return bot.CallbackResult{}, err
 		}
@@ -244,7 +244,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			Keyboard: m.mainKeyboard(),
 			Toast:    "Уведомление о перезагрузке выключено",
 		}, nil
-	case "reboot_notify_on":
+	case action == "reboot_notify_on":
 		if err := m.state.SetRebootNotify(true); err != nil {
 			return bot.CallbackResult{}, err
 		}
@@ -253,13 +253,13 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			Keyboard: m.mainKeyboard(),
 			Toast:    "Уведомление о перезагрузке включено",
 		}, nil
-	case "logs":
+	case action == "logs":
 		return bot.CallbackResult{
 			Text:     m.renderLogs(),
 			Keyboard: m.subKeyboard("system:logs"),
 			Toast:    "Логи обновлены",
 		}, nil
-	case "upgradable":
+	case action == "upgradable":
 		return bot.CallbackResult{
 			Text:     m.renderUpgradable(ctx),
 			Keyboard: m.subKeyboard("system:upgradable"),
@@ -302,7 +302,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			Keyboard: m.mainKeyboard(),
 			Toast:    toast,
 		}, nil
-	case "backup_ask":
+	case action == "backup_ask":
 		return bot.CallbackResult{
 			Text: "💾 <b>Резервная копия настроек бота</b>\n\n" +
 				"Будет сформирован архив <code>.tar.gz</code> с файлами <code>config.env</code> и <code>data/*.json</code> и отправлен в этот чат.\n\n" +
@@ -316,7 +316,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 				},
 			},
 		}, nil
-	case "backup_yes":
+	case action == "backup_yes":
 		if m.docSender == nil {
 			return bot.CallbackResult{}, fmt.Errorf("отправка файлов недоступна")
 		}
@@ -334,7 +334,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 			Keyboard: m.mainKeyboard(),
 			Toast:    "Бэкап отправлен",
 		}, nil
-	case "reboot_yes":
+	case action == "reboot_yes":
 		if err := m.ndmc.Reboot(ctx); err != nil {
 			return bot.CallbackResult{}, err
 		}

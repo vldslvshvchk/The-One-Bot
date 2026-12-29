@@ -40,17 +40,18 @@ type ExtraInfo struct {
 }
 
 var trackedServices = []struct {
-	Name     string
-	ProcName string
-	PkgNames []string
+	Name        string
+	ProcName    string
+	PkgNames    []string
+	InitScripts []string
 }{
-	{Name: "hrweb", ProcName: "hrweb", PkgNames: []string{"hrweb"}},
-	{Name: "hrneo", ProcName: "hrneo", PkgNames: []string{"hrneo"}},
-	{Name: "hrdns", ProcName: "hrdns", PkgNames: []string{"hrdns"}},
-	{Name: "xray", ProcName: "xray", PkgNames: []string{"xray-core", "xray"}},
-	{Name: "sing-box", ProcName: "sing-box", PkgNames: []string{"sing-box"}},
-	{Name: "AdGuardHome", ProcName: "AdGuardHome", PkgNames: []string{"adguardhome-go", "adguardhome"}},
-	{Name: "wg-obfuscator", ProcName: "wg-obfuscator", PkgNames: []string{"wg-obfuscator"}},
+	{Name: "hrweb", ProcName: "hrweb", PkgNames: []string{"hrweb"}, InitScripts: []string{"/opt/etc/init.d/S99hrweb"}},
+	{Name: "hrneo", ProcName: "hrneo", PkgNames: []string{"hrneo"}, InitScripts: []string{"/opt/etc/init.d/S99hrneo"}},
+	{Name: "hrdns", ProcName: "hrdns", PkgNames: []string{"hrdns"}, InitScripts: []string{"/opt/etc/init.d/S09hrdns", "/opt/etc/init.d/S99hrdns"}},
+	{Name: "xray", ProcName: "xray", PkgNames: []string{"xray-core", "xray"}, InitScripts: []string{"/opt/etc/init.d/S24xray", "/opt/etc/init.d/S99xkeen"}},
+	{Name: "sing-box", ProcName: "sing-box", PkgNames: []string{"sing-box"}, InitScripts: []string{"/opt/etc/init.d/S99sing-box"}},
+	{Name: "AdGuardHome", ProcName: "AdGuardHome", PkgNames: []string{"adguardhome-go", "adguardhome"}, InitScripts: []string{"/opt/etc/init.d/S99adguardhome"}},
+	{Name: "wg-obfuscator", ProcName: "wg-obfuscator", PkgNames: []string{"wg-obfuscator"}, InitScripts: []string{"/opt/etc/init.d/S99wg-obfuscator"}},
 }
 
 // ReadExtraInfo gathers local system, opkg, thermal, network, and service stats.
@@ -77,23 +78,44 @@ func ReadExtraInfo(ctx context.Context) ExtraInfo {
 	procCount, svcStats := scanProc("/proc")
 	info.ProcessCount = procCount
 
-	info.Services = make([]ServiceRow, 0, len(trackedServices))
+	info.Services = filterInstalledServices(pkgVersions, svcStats, anyFileExists)
+
+	return info
+}
+
+func anyFileExists(paths []string) bool {
+	for _, p := range paths {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// filterInstalledServices returns only services that are currently running,
+// have an installed opkg package, or have a matching init script present.
+func filterInstalledServices(pkgVersions map[string]string, svcStats map[string]uint64, exists func([]string) bool) []ServiceRow {
+	rows := make([]ServiceRow, 0, len(trackedServices))
 	for _, ts := range trackedServices {
 		row := ServiceRow{Name: ts.Name}
 		if rss, running := svcStats[ts.ProcName]; running {
 			row.Running = true
 			row.RSSKB = rss
 		}
+		hasPkg := false
 		for _, pkg := range ts.PkgNames {
-			if ver, ok := pkgVersions[pkg]; ok && ver != "" {
+			if ver, ok := pkgVersions[pkg]; ok {
+				hasPkg = true
 				row.Version = ver
 				break
 			}
 		}
-		info.Services = append(info.Services, row)
+		if !row.Running && !hasPkg && !exists(ts.InitScripts) {
+			continue
+		}
+		rows = append(rows, row)
 	}
-
-	return info
+	return rows
 }
 
 func readInterfaceIPv4(name string) string {

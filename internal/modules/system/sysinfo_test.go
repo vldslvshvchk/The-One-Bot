@@ -65,3 +65,25 @@ func TestParseDistro(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestFilterInstalledServicesHidesMissing(t *testing.T) {
+	pkgs := map[string]string{
+		"hrneo": "3.24.2-1",
+		"xray":  "1.8.0-1",
+	}
+	running := map[string]uint64{
+		"hrneo": 1200,
+	}
+	noFiles := func(_ []string) bool { return false }
+
+	rows := filterInstalledServices(pkgs, running, noFiles)
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 installed services, got %d: %+v", len(rows), rows)
+	}
+	if rows[0].Name != "hrneo" || !rows[0].Running || rows[0].Version != "3.24.2-1" {
+		t.Fatalf("unexpected row[0]: %+v", rows[0])
+	}
+	if rows[1].Name != "xray" || rows[1].Running || rows[1].Version != "1.8.0-1" {
+		t.Fatalf("unexpected row[1]: %+v", rows[1])
+	}
+}

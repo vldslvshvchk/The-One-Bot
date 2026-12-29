@@ -75,7 +75,7 @@ func DefaultServices() []ServiceDef {
 				{
 					Name:       "HRdns",
 					ProcName:   "hrdns",
-					InitScript: "/opt/etc/init.d/S99hrdns",
+					InitScript: "/opt/etc/init.d/S09hrdns",
 				},
 			},
 		},

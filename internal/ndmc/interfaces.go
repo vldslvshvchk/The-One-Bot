@@ -3,6 +3,7 @@ package ndmc
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -170,8 +171,12 @@ func ParseInterfaces(out string) []Interface {
 				cur.Uptime = n
 			}
 		case "temperature":
-			if n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), "C")); err == nil {
-				cur.Temperature = n
+			clean := strings.TrimSpace(v)
+			clean = strings.TrimSuffix(clean, "°C")
+			clean = strings.TrimSuffix(clean, "C")
+			clean = strings.TrimSuffix(clean, "°")
+			if f, err := strconv.ParseFloat(strings.TrimSpace(clean), 64); err == nil {
+				cur.Temperature = int(math.Round(f))
 				cur.HasTemp = true
 			}
 		}

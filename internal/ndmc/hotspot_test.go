@@ -51,6 +51,33 @@ host:
 	}
 }
 
+func TestParseHotspotEdgeCases(t *testing.T) {
+	sample := `
+host:
+     mac: 22:33:44:55:66:77
+     name: dev host: lab
+     interface:
+         id: Bridge0
+         name: Home
+     rxbytes: 4096
+     uptime: 120
+     ssdp:
+         manufacturer: TestCorp
+         uptime: 99999
+`
+	hosts := ParseHotspot(sample)
+	if len(hosts) != 1 {
+		t.Fatalf("expected 1 host, got %d: %+v", len(hosts), hosts)
+	}
+	h := hosts["22:33:44:55:66:77"]
+	if h.Name != "dev host: lab" {
+		t.Fatalf("name containing 'host:' was corrupted: %q", h.Name)
+	}
+	if h.Interface != "Home" || h.RxBytes != 4096 || h.Uptime != 120 || h.Vendor != "TestCorp" {
+		t.Fatalf("unexpected parsed host: %+v", h)
+	}
+}
+
 func TestValidMAC(t *testing.T) {
 	if !ValidMAC("aa:bb:cc:dd:ee:ff") {
 		t.Fatal("expected valid MAC")

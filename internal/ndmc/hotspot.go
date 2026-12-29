@@ -54,137 +54,185 @@ func ValidMAC(mac string) bool {
 func ParseHotspot(out string) map[string]Host {
 	hosts := make(map[string]Host)
 
-	blocks := strings.Split(out, "host:")
-	for _, block := range blocks {
-		if strings.TrimSpace(block) == "" {
+	var cur *Host
+	inInterface := false
+	inSSDP := false
+	nestedIndent := -1
+	seenActive := false
+	seenAccess := false
+	seenRSSI := false
+	seenTxRate := false
+	seenSpeed := false
+	seenRxBytes := false
+	seenTxBytes := false
+	seenUptime := false
+
+	flush := func() {
+		if cur != nil && cur.MAC != "" && ValidMAC(cur.MAC) {
+			if cur.Access == "" {
+				cur.Access = "permit"
+			}
+			hosts[cur.MAC] = *cur
+		}
+		cur = nil
+		inInterface = false
+		inSSDP = false
+		nestedIndent = -1
+		seenActive = false
+		seenAccess = false
+		seenRSSI = false
+		seenTxRate = false
+		seenSpeed = false
+		seenRxBytes = false
+		seenTxBytes = false
+		seenUptime = false
+	}
+
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
+
+		// Only start a new block on a standalone `host:` line so literal "host:"
+		// inside a device name or hostname never splits the record.
+		if line == "host:" {
+			flush()
+			cur = &Host{}
+			continue
+		}
+		if cur == nil {
 			continue
 		}
 
-		var h Host
-		inInterface := false
-		inSSDP := false
-		seenActive := false
-		seenAccess := false
-
-		for _, raw := range strings.Split(block, "\n") {
-			line := strings.TrimSpace(raw)
-			if line == "" {
-				continue
-			}
-
-			// Nested sections contain keys like `name:` that belong to the
-			// network segment (e.g. Home) rather than the device itself.
-			if line == "interface:" {
-				inInterface = true
-				inSSDP = false
-				continue
-			}
-			if line == "ssdp:" {
-				inInterface = false
-				inSSDP = true
-				continue
-			}
-
-			k, v, ok := strings.Cut(line, ":")
-			if !ok {
-				continue
-			}
-			k = strings.TrimSpace(k)
-			v = strings.TrimSpace(v)
-
-			if inInterface {
-				if k == "name" && h.Interface == "" {
-					h.Interface = v
-					continue
-				}
-				switch k {
-				case "expires", "registered", "access", "active", "link", "ssid", "authenticated":
-					inInterface = false
-				default:
-					continue
-				}
-			}
-
-			if inSSDP {
-				if k == "manufacturer" && h.Vendor == "" {
-					h.Vendor = v
-				}
-				continue
-			}
-
-			switch k {
-			case "mac":
-				if h.MAC == "" {
-					h.MAC = strings.ToLower(v)
-				}
-			case "ip":
-				if h.IP == "" {
-					h.IP = v
-				}
-			case "ip6":
-				if h.IPv6 == "" {
-					h.IPv6 = v
-				}
-			case "name":
-				if h.Name == "" {
-					h.Name = v
-				}
-			case "hostname":
-				if h.Hostname == "" {
-					h.Hostname = v
-				}
-			case "active":
-				if !seenActive {
-					h.Active = (v == "yes")
-					seenActive = true
-				}
-			case "access":
-				if !seenAccess {
-					h.Access = v
-					seenAccess = true
-				}
-			case "link":
-				if h.Link == "" {
-					h.Link = v
-				}
-			case "ssid":
-				if h.SSID == "" {
-					h.SSID = v
-				}
-			case "rssi":
-				if n, err := strconv.Atoi(v); err == nil {
-					h.RSSI = n
-				}
-			case "txrate":
-				if n, err := strconv.Atoi(v); err == nil {
-					h.TxRate = n
-				}
-			case "speed":
-				if n, err := strconv.Atoi(v); err == nil {
-					h.Speed = n
-				}
-			case "rxbytes":
-				if n, err := strconv.ParseUint(v, 10, 64); err == nil {
-					h.RxBytes = n
-				}
-			case "txbytes":
-				if n, err := strconv.ParseUint(v, 10, 64); err == nil {
-					h.TxBytes = n
-				}
-			case "uptime":
-				if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-					h.Uptime = n
-				}
-			}
+		// Exit nested sections when indentation returns to the section header level or shallower.
+		if (inInterface || inSSDP) && indent <= nestedIndent {
+			inInterface = false
+			inSSDP = false
+			nestedIndent = -1
 		}
 
-		if h.MAC != "" && ValidMAC(h.MAC) {
-			if h.Access == "" {
-				h.Access = "permit"
+		// Nested sections contain keys like `name:` that belong to the
+		// network segment (e.g. Home) rather than the device itself.
+		if line == "interface:" {
+			inInterface = true
+			inSSDP = false
+			nestedIndent = indent
+			continue
+		}
+		if line == "ssdp:" {
+			inInterface = false
+			inSSDP = true
+			nestedIndent = indent
+			continue
+		}
+
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+
+		if inInterface {
+			if k == "name" && cur.Interface == "" {
+				cur.Interface = v
 			}
-			hosts[h.MAC] = h
+			continue
+		}
+
+		if inSSDP {
+			if k == "manufacturer" && cur.Vendor == "" {
+				cur.Vendor = v
+			}
+			continue
+		}
+
+		switch k {
+		case "mac":
+			if cur.MAC == "" {
+				cur.MAC = strings.ToLower(v)
+			}
+		case "ip":
+			if cur.IP == "" {
+				cur.IP = v
+			}
+		case "ip6":
+			if cur.IPv6 == "" {
+				cur.IPv6 = v
+			}
+		case "name":
+			if cur.Name == "" {
+				cur.Name = v
+			}
+		case "hostname":
+			if cur.Hostname == "" {
+				cur.Hostname = v
+			}
+		case "active":
+			if !seenActive {
+				cur.Active = (v == "yes")
+				seenActive = true
+			}
+		case "access":
+			if !seenAccess {
+				cur.Access = v
+				seenAccess = true
+			}
+		case "link":
+			if cur.Link == "" {
+				cur.Link = v
+			}
+		case "ssid":
+			if cur.SSID == "" {
+				cur.SSID = v
+			}
+		case "rssi":
+			if !seenRSSI {
+				if n, err := strconv.Atoi(v); err == nil {
+					cur.RSSI = n
+					seenRSSI = true
+				}
+			}
+		case "txrate":
+			if !seenTxRate {
+				if n, err := strconv.Atoi(v); err == nil {
+					cur.TxRate = n
+					seenTxRate = true
+				}
+			}
+		case "speed":
+			if !seenSpeed {
+				if n, err := strconv.Atoi(v); err == nil {
+					cur.Speed = n
+					seenSpeed = true
+				}
+			}
+		case "rxbytes":
+			if !seenRxBytes {
+				if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+					cur.RxBytes = n
+					seenRxBytes = true
+				}
+			}
+		case "txbytes":
+			if !seenTxBytes {
+				if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+					cur.TxBytes = n
+					seenTxBytes = true
+				}
+			}
+		case "uptime":
+			if !seenUptime {
+				if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+					cur.Uptime = n
+					seenUptime = true
+				}
+			}
 		}
 	}
+	flush()
 
 	return hosts
 }

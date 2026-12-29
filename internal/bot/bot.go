@@ -7,6 +7,7 @@ import (
 	"html"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
@@ -23,6 +24,9 @@ type Bot struct {
 	modByName     map[string]Module
 	modByCmd      map[string]Module
 	selectRouteFn func(context.Context) (string, error)
+
+	mu            sync.Mutex
+	asyncInFlight map[string]bool
 }
 
 // SetRouterLabel configures an optional router name prepended to push notifications
@@ -40,12 +44,13 @@ func (b *Bot) SetRouteSelector(fn func(context.Context) (string, error)) {
 // New constructs a Bot instance.
 func New(tg *telegram.Client, chatID int64, version string, modules []Module) *Bot {
 	b := &Bot{
-		tg:        tg,
-		chatID:    chatID,
-		version:   version,
-		modules:   modules,
-		modByName: make(map[string]Module, len(modules)),
-		modByCmd:  make(map[string]Module),
+		tg:            tg,
+		chatID:        chatID,
+		version:       version,
+		modules:       modules,
+		modByName:     make(map[string]Module, len(modules)),
+		modByCmd:      make(map[string]Module),
+		asyncInFlight: make(map[string]bool),
 	}
 	for _, m := range modules {
 		b.modByName[m.Name()] = m
@@ -67,6 +72,14 @@ func (b *Bot) Send(ctx context.Context, text string, kb *telegram.InlineKeyboard
 
 // SendDocument uploads a file (e.g. backup archive) to the authorized chat.
 func (b *Bot) SendDocument(ctx context.Context, filename string, data []byte, caption string) error {
+	if b.routerLabel != "" {
+		header := fmt.Sprintf("🏷 <b>%s</b>", html.EscapeString(b.routerLabel))
+		if caption != "" {
+			caption = header + "\n" + caption
+		} else {
+			caption = header
+		}
+	}
 	return b.tg.SendDocument(ctx, b.chatID, filename, data, caption)
 }
 
@@ -118,6 +131,9 @@ func (b *Bot) Run(ctx context.Context) error {
 			var apiErr *telegram.APIError
 			if errors.As(err, &apiErr) && apiErr.Code == 401 {
 				return fmt.Errorf("telegram unauthorized (check TG_BOT_TOKEN): %w", err)
+			}
+			if errors.As(err, &apiErr) && apiErr.Code == 409 {
+				log.Printf("telegram 409 Conflict: another instance/router is likely polling the same TG_BOT_TOKEN")
 			}
 			failures++
 			log.Printf("getUpdates error (%d): %v (route=%s, retry in %s)", failures, err, b.tg.RouteLabel(), backoff)
@@ -345,10 +361,31 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 	}
 
 	if ac, ok := mod.(AsyncCallback); ok && ac.IsAsyncCallback(action) {
+		asyncKey := modName + ":" + action
+		b.mu.Lock()
+		if b.asyncInFlight == nil {
+			b.asyncInFlight = make(map[string]bool)
+		}
+		if b.asyncInFlight[asyncKey] {
+			b.mu.Unlock()
+			_ = b.tg.AnswerCallback(ctx, q.ID, "Уже выполняется…", true)
+			return
+		}
+		b.asyncInFlight[asyncKey] = true
+		b.mu.Unlock()
+
 		_ = b.tg.AnswerCallback(ctx, q.ID, "Выполняется…", false)
 		chatID := q.Message.Chat.ID
 		msgID := q.Message.MessageID
+		if err := b.tg.EditMessageText(ctx, chatID, msgID, "⏳ <b>Выполняется…</b>\n\nПодождите, результат появится в этом сообщении.", nil); err != nil {
+			log.Printf("edit progress message for %s failed: %v", asyncKey, err)
+		}
 		go func() {
+			defer func() {
+				b.mu.Lock()
+				delete(b.asyncInFlight, asyncKey)
+				b.mu.Unlock()
+			}()
 			res, err := mod.HandleCallback(ctx, action)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -361,8 +398,16 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 				}
 				return
 			}
-			if res.Text != "" {
-				if err := b.tg.EditMessageText(ctx, chatID, msgID, res.Text, res.Keyboard); err != nil {
+			outText := res.Text
+			outKB := res.Keyboard
+			if outText == "" && res.Toast != "" {
+				outText = "ℹ️ " + html.EscapeString(res.Toast)
+				if outKB == nil {
+					outKB = b.backToMenuKeyboard()
+				}
+			}
+			if outText != "" {
+				if err := b.tg.EditMessageText(ctx, chatID, msgID, outText, outKB); err != nil {
 					log.Printf("edit message for %s:%s failed: %v", modName, action, err)
 				}
 			}

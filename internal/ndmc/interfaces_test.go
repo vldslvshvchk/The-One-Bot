@@ -99,4 +99,19 @@ Interface, name = "WifiMaster1":
 	if got := FormatWiFiTemps(same); got != "54°C" {
 		t.Fatalf("got %q, want 54°C", got)
 	}
+
+	units := `
+Interface, name = "WifiMaster0":
+             id: WifiMaster0
+           type: WifiMaster
+    temperature: 51.6°C
+
+Interface, name = "WifiMaster1":
+             id: WifiMaster1
+           type: WifiMaster
+    temperature: 58C
+`
+	if got := FormatWiFiTemps(ParseInterfaces(units)); got != "2.4G 52°C • 5G 58°C" {
+		t.Fatalf("got %q, want %q", got, "2.4G 52°C • 5G 58°C")
+	}
 }

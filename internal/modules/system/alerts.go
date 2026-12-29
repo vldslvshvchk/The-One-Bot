@@ -170,14 +170,15 @@ func BuildBackupArchive(configPath, dataDir string) ([]byte, int, error) {
 	}
 	if dataDir != "" {
 		entries, err := os.ReadDir(dataDir)
-		if err == nil {
-			for _, e := range entries {
-				if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-					continue
-				}
-				if err := addFile(filepath.Join(dataDir, e.Name()), "data/"+e.Name()); err != nil {
-					return nil, 0, err
-				}
+		if err != nil && !os.IsNotExist(err) {
+			return nil, 0, fmt.Errorf("read data dir: %w", err)
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			if err := addFile(filepath.Join(dataDir, e.Name()), "data/"+e.Name()); err != nil {
+				return nil, 0, err
 			}
 		}
 	}

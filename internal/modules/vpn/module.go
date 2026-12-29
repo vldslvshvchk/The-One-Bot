@@ -11,6 +11,7 @@ import (
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
 	"github.com/vldslvshvchk/The-One-Bot/internal/ndmc"
+	"github.com/vldslvshvchk/The-One-Bot/internal/sysutil"
 	"github.com/vldslvshvchk/The-One-Bot/internal/telegram"
 )
 
@@ -418,11 +419,7 @@ func formatAlert(iface ndmc.Interface, up bool, ts time.Time) string {
 }
 
 func truncate(s string, maxRunes int) string {
-	r := []rune(s)
-	if len(r) <= maxRunes {
-		return s
-	}
-	return string(r[:maxRunes-1]) + "…"
+	return sysutil.TruncateRunes(s, maxRunes)
 }
 
 func formatUptime(sec int64) string {

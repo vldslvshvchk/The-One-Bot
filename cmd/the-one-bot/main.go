@@ -96,6 +96,7 @@ func selectWorkingRoute(ctx context.Context, tg *telegram.Client, cfg config.Con
 		return "", telegram.User{}, errors.New("no outbound route candidates found")
 	}
 
+	prev := tg.CurrentRoute()
 	var lastErr error
 	for _, r := range candidates {
 		tg.SetRoute(r)
@@ -113,6 +114,8 @@ func selectWorkingRoute(ctx context.Context, tg *telegram.Client, cfg config.Con
 		lastErr = err
 		log.Printf("route probe %s failed: %v", r.Label(), err)
 	}
+	// Restore the previously active route when all probes fail transiently.
+	tg.SetRoute(prev)
 	return "", telegram.User{}, fmt.Errorf("no working Telegram route (last error: %w)", lastErr)
 }
 

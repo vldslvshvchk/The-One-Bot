@@ -7,6 +7,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/vldslvshvchk/The-One-Bot/internal/bot"
@@ -24,8 +25,9 @@ type Module struct {
 	dataDir    string
 	docSender  bot.DocumentSender
 	redact     func(string) string
-	state      *State
-	routeInfo  func() string
+	state       *State
+	routeInfo   func() string
+	resetAlerts atomic.Bool
 }
 
 // SetBackupSources configures paths and upload capability for sending bot backups to Telegram.
@@ -91,11 +93,13 @@ func (m *Module) runResourceMonitor(ctx context.Context, notifier bot.Notifier) 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !m.state.ResourceAlertsEnabled() {
+			if m.resetAlerts.Swap(false) || !m.state.ResourceAlertsEnabled() {
 				if len(active) > 0 {
 					clear(active)
 				}
-				continue
+				if !m.state.ResourceAlertsEnabled() {
+					continue
+				}
 			}
 			cfg := m.state.AlertConfig()
 			snap := m.collectResourceSnapshot(ctx)
@@ -296,6 +300,7 @@ func (m *Module) HandleCallback(ctx context.Context, action string) (bot.Callbac
 		if err := m.state.SetResourceAlerts(next); err != nil {
 			return bot.CallbackResult{}, err
 		}
+		m.resetAlerts.Store(true)
 		toast := "Алерты ресурсов выключены"
 		if next {
 			toast = "Алерты ресурсов включены"

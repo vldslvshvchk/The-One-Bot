@@ -48,6 +48,7 @@ if [ "$PURGE" = "yes" ]; then
     rm -rf "$BASE_DIR"
     echo "The One Bot completely removed."
 else
-    rm -f "$BASE_DIR/the-one-bot" "$BASE_DIR/config.example.env"
+    rm -f "$BASE_DIR/the-one-bot" "$BASE_DIR/config.example.env" "$BASE_DIR"/.update-archive-*
+    rm -rf "$BASE_DIR/.update-stage"
     echo "The One Bot removed. Saved config.env and data/ in $BASE_DIR"
 fi

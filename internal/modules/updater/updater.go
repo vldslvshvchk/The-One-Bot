@@ -172,19 +172,25 @@ func (m *Module) checkAndNotify(ctx context.Context, notifier bot.Notifier) {
 	}
 
 	m.mu.Lock()
-	if m.state.LastNotified == rel.TagName {
-		m.mu.Unlock()
+	alreadyNotified := m.state.LastNotified == rel.TagName
+	m.mu.Unlock()
+	if alreadyNotified {
 		return
 	}
-	m.state.LastNotified = rel.TagName
-	_ = m.saveStateLocked()
-	m.mu.Unlock()
 
 	text := formatAvailable(m.cfg.CurrentVer, rel)
 	kb := m.updateKeyboard(rel.TagName)
 	if err := notifier.Send(ctx, text, kb); err != nil {
 		log.Printf("updater notify failed: %v", err)
+		return
 	}
+
+	m.mu.Lock()
+	m.state.LastNotified = rel.TagName
+	if err := m.saveStateLocked(); err != nil {
+		log.Printf("updater save state failed: %v", err)
+	}
+	m.mu.Unlock()
 }
 
 func (m *Module) HandleCommand(ctx context.Context, _, _ string) (string, *telegram.InlineKeyboard, error) {
@@ -374,6 +380,11 @@ func (m *Module) installArchiveFile(archivePath string) error {
 		return errors.New("в архиве отсутствует бинарник the-one-bot")
 	}
 
+	// Free the compressed archive before moving extracted binaries into place on small /opt.
+	_ = gz.Close()
+	_ = af.Close()
+	_ = os.Remove(archivePath)
+
 	// Atomically replace files; config.env and data/ are never touched.
 	if err := sysutil.MoveOrCopyAtomic(filepath.Join(stageDir, "the-one-bot"), filepath.Join(m.cfg.BaseDir, "the-one-bot"), 0o755); err != nil {
 		return err
@@ -424,7 +435,7 @@ func (m *Module) fetchLatest(ctx context.Context) (releaseInfo, error) {
 	return rel, nil
 }
 
-func (m *Module) downloadBytes(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
+func (m *Module) routeCandidates() []netroute.Route {
 	// Try direct first, then the active Telegram route (if different), so updates
 	// work whether GitHub is reachable directly or via the router's policy/tunnel.
 	routes := []netroute.Route{netroute.Direct()}
@@ -434,9 +445,12 @@ func (m *Module) downloadBytes(ctx context.Context, rawURL string, limit int64) 
 			routes = append(routes, active)
 		}
 	}
+	return routes
+}
 
+func (m *Module) downloadBytes(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
 	var lastErr error
-	for _, r := range routes {
+	for _, r := range m.routeCandidates() {
 		client, err := m.newHTTPClient(r)
 		if err != nil {
 			lastErr = err
@@ -565,16 +579,8 @@ func (m *Module) loadState() {
 }
 
 func (m *Module) downloadToFile(ctx context.Context, rawURL, dstPath string, limit int64) (string, error) {
-	routes := []netroute.Route{netroute.Direct()}
-	if m.cfg.ProxyURL == "" && m.cfg.GetRoute != nil {
-		active := m.cfg.GetRoute()
-		if active.Key() != routes[0].Key() {
-			routes = append(routes, active)
-		}
-	}
-
 	var lastErr error
-	for _, r := range routes {
+	for _, r := range m.routeCandidates() {
 		client, err := m.newHTTPClient(r)
 		if err != nil {
 			lastErr = err
@@ -596,6 +602,10 @@ func (m *Module) downloadToFile(ctx context.Context, rawURL, dstPath string, lim
 			resp.Body.Close()
 			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
 			continue
+		}
+		if resp.ContentLength > limit {
+			resp.Body.Close()
+			return "", fmt.Errorf("response exceeds size limit (%d bytes)", limit)
 		}
 
 		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)

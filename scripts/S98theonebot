@@ -70,8 +70,15 @@ stop() {
         fi
         rm -f "$PIDFILE"
     fi
-    for _p in $(ps w | grep "/opt/the-one-bot/the-one-bot" | grep -v grep | awk '{print $1}'); do
+    for _p in $(ps w | grep -F "/opt/the-one-bot/the-one-bot" | grep -v grep | awk '{print $1}'); do
         kill "$_p" 2>/dev/null || true
+    done
+    _j=0
+    while [ "$_j" -lt 5 ]; do
+        _left=$(ps w | grep -F "/opt/the-one-bot/the-one-bot" | grep -v grep | awk '{print $1}')
+        [ -n "$_left" ] || break
+        sleep 1
+        _j=$((_j + 1))
     done
     echo "Stopped."
 }

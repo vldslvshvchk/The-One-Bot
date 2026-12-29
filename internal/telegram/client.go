@@ -197,21 +197,26 @@ func (e *APIError) Error() string {
 
 func (c *Client) call(ctx context.Context, method string, payload any, out any) error {
 	var body io.Reader
+	contentType := ""
 	if payload != nil {
 		data, err := json.Marshal(payload)
 		if err != nil {
 			return err
 		}
 		body = bytes.NewReader(data)
+		contentType = "application/json"
 	}
+	return c.doJSON(ctx, method, contentType, body, out)
+}
 
+func (c *Client) doJSON(ctx context.Context, method, contentType string, body io.Reader, out any) error {
 	endpoint := fmt.Sprintf("%s/bot%s/%s", c.apiBase, c.token, method)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
 	if err != nil {
 		return c.sanitizeErr(err)
 	}
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 
 	resp, err := c.http.Do(req)
@@ -248,6 +253,9 @@ func (c *Client) sanitizeErr(err error) error {
 		return nil
 	}
 	msg := strings.ReplaceAll(err.Error(), c.token, "<REDACTED>")
+	if esc := url.QueryEscape(c.token); esc != c.token {
+		msg = strings.ReplaceAll(msg, esc, "<REDACTED>")
+	}
 	return errors.New(msg)
 }
 
@@ -353,29 +361,5 @@ func (c *Client) SendDocument(ctx context.Context, chatID int64, filename string
 		return err
 	}
 
-	endpoint := fmt.Sprintf("%s/bot%s/sendDocument", c.apiBase, c.token)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
-	if err != nil {
-		return c.sanitizeErr(err)
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return c.sanitizeErr(err)
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return c.sanitizeErr(err)
-	}
-	var env apiResponse
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("telegram sendDocument: HTTP %d: invalid JSON response", resp.StatusCode)
-	}
-	if !env.OK {
-		return &APIError{Code: env.ErrorCode, Description: env.Description}
-	}
-	return nil
+	return c.doJSON(ctx, "sendDocument", mw.FormDataContentType(), &body, nil)
 }

@@ -19,7 +19,7 @@ cleanup() {
 quote_env_val() {
     case "$1" in
         *\'*)
-            _esc=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g')
+            _esc=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')
             printf '"%s"' "$_esc"
             ;;
         *)
@@ -92,8 +92,12 @@ main() {
 
     while [ $# -gt 0 ]; do
         case "$1" in
-            --repo)    REPO="$2"; shift 2 ;;
-            --version) VERSION="$2"; shift 2 ;;
+            --repo)
+                [ $# -ge 2 ] || { echo "--repo requires a value" >&2; exit 2; }
+                REPO="$2"; shift 2 ;;
+            --version)
+                [ $# -ge 2 ] || { echo "--version requires a value" >&2; exit 2; }
+                VERSION="$2"; shift 2 ;;
             *) echo "Unknown argument: $1" >&2; exit 2 ;;
         esac
     done
@@ -139,6 +143,8 @@ main() {
             exit 1
         fi
         echo "Checksum OK."
+    else
+        echo "Warning: sha256sum not found, skipping checksum verification." >&2
     fi
 
     tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"

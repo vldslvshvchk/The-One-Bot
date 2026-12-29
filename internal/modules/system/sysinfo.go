@@ -27,6 +27,7 @@ type ExtraInfo struct {
 	ExternalIP     string
 	CPUModel       string
 	CPUTemp        string
+	WiFiTemp       string
 	SwapTotalKB    uint64
 	SwapFreeKB     uint64
 	ProcessCount   int
@@ -60,6 +61,7 @@ func ReadExtraInfo(ctx context.Context) ExtraInfo {
 	info.ExternalIP = readExternalIPv4(ctx)
 	info.CPUModel = readCPUModel()
 	info.CPUTemp = readCPUTemp()
+	info.WiFiTemp = readWiFiTempHwmon()
 	info.SwapTotalKB, info.SwapFreeKB = readSwapKB()
 	info.SSHConns = readSSHConns()
 	info.Distro = readDistro()
@@ -208,6 +210,40 @@ func readCPUTemp() string {
 		}
 		if val >= 10 && val <= 130 {
 			return fmt.Sprintf("%.1f°C", val)
+		}
+	}
+	return ""
+}
+
+func readWiFiTempHwmon() string {
+	matches, err := filepath.Glob("/sys/class/hwmon/hwmon*")
+	if err != nil {
+		return ""
+	}
+	for _, dir := range matches {
+		nameRaw, err := os.ReadFile(filepath.Join(dir, "name"))
+		if err != nil {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(string(nameRaw)))
+		if !strings.HasPrefix(name, "mt7") && !strings.HasPrefix(name, "phy") {
+			continue
+		}
+		for i := 1; i <= 8; i++ {
+			raw, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("temp%d_input", i)))
+			if err != nil {
+				continue
+			}
+			val, err := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
+			if err != nil || val <= 0 {
+				continue
+			}
+			if val > 1000 {
+				val /= 1000.0
+			}
+			if val >= 10 && val <= 130 {
+				return fmt.Sprintf("%.0f°C", val)
+			}
 		}
 	}
 	return ""

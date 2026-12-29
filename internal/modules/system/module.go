@@ -222,6 +222,11 @@ func (m *Module) renderCard(ctx context.Context) string {
 		fmt.Fprintf(&sb, "⚙️ <b>CPU Load:</b> <code>%d%%</code>\n", stats.CPULoad)
 	}
 	fmt.Fprintf(&sb, "🔥 <b>CPU Temp:</b> <code>%s</code>\n", valueOrNA(extra.CPUTemp))
+	wifiTemp := m.ndmc.ListWiFiTemps(ctx)
+	if wifiTemp == "" {
+		wifiTemp = extra.WiFiTemp
+	}
+	fmt.Fprintf(&sb, "📶 <b>Wi-Fi Temp:</b> <code>%s</code>\n", valueOrNA(wifiTemp))
 	fmt.Fprintf(&sb, "🔢 <b>Cores:</b> <code>%d</code>\n", stats.CPUCores)
 
 	if total, used, free, ok := diskUsage(m.diskPath); ok && total > 0 {

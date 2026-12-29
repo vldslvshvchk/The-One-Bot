@@ -75,3 +75,28 @@ func TestValidInterfaceID(t *testing.T) {
 		t.Fatal("expected invalid interface IDs")
 	}
 }
+
+func TestFormatWiFiTemps(t *testing.T) {
+	sample := `
+Interface, name = "WifiMaster0":
+             id: WifiMaster0
+           type: WifiMaster
+    temperature: 51
+
+Interface, name = "WifiMaster1":
+             id: WifiMaster1
+           type: WifiMaster
+    temperature: 58
+`
+	if got := FormatWiFiTemps(ParseInterfaces(sample)); got != "2.4G 51°C • 5G 58°C" {
+		t.Fatalf("got %q, want %q", got, "2.4G 51°C • 5G 58°C")
+	}
+
+	same := []Interface{
+		{ID: "WifiMaster0", Type: "WifiMaster", Temperature: 54, HasTemp: true},
+		{ID: "WifiMaster1", Type: "WifiMaster", Temperature: 54, HasTemp: true},
+	}
+	if got := FormatWiFiTemps(same); got != "54°C" {
+		t.Fatalf("got %q, want 54°C", got)
+	}
+}

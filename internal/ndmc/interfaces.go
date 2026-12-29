@@ -25,6 +25,8 @@ type Interface struct {
 	State         string // "up" | "down"
 	Address       string
 	Uptime        int64
+	Temperature   int
+	HasTemp       bool
 }
 
 // DisplayName returns the best human-readable label for the interface.
@@ -167,6 +169,11 @@ func ParseInterfaces(out string) []Interface {
 			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 				cur.Uptime = n
 			}
+		case "temperature":
+			if n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), "C")); err == nil {
+				cur.Temperature = n
+				cur.HasTemp = true
+			}
 		}
 	}
 	flush()
@@ -191,6 +198,69 @@ func (c *Client) ListVPNInterfaces(ctx context.Context) ([]Interface, error) {
 		}
 	}
 	return vpns, nil
+}
+
+// ListWiFiTemps queries `show interface` and formats WifiMaster temperatures.
+func (c *Client) ListWiFiTemps(ctx context.Context) string {
+	out, err := c.Run(ctx, "show interface")
+	if err != nil {
+		return ""
+	}
+	return FormatWiFiTemps(ParseInterfaces(out))
+}
+
+// FormatWiFiTemps formats reported WifiMaster temperatures into a concise label.
+// If multiple radios report the same temperature (combo chip), it returns a single value.
+func FormatWiFiTemps(ifaces []Interface) string {
+	type item struct {
+		label string
+		temp  int
+	}
+	var items []item
+	for _, iface := range ifaces {
+		isWiFi := strings.EqualFold(iface.Type, "WifiMaster") || strings.HasPrefix(strings.ToLower(iface.ID), "wifimaster")
+		if !isWiFi || !iface.HasTemp || iface.Temperature <= 0 || iface.Temperature > 130 {
+			continue
+		}
+		label := wifiBandLabel(iface.ID, iface.Description)
+		items = append(items, item{label: label, temp: iface.Temperature})
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	if len(items) == 1 {
+		return fmt.Sprintf("%d°C", items[0].temp)
+	}
+	allSame := true
+	for _, it := range items[1:] {
+		if it.temp != items[0].temp {
+			allSame = false
+			break
+		}
+	}
+	if allSame {
+		return fmt.Sprintf("%d°C", items[0].temp)
+	}
+	parts := make([]string, len(items))
+	for i, it := range items {
+		parts[i] = fmt.Sprintf("%s %d°C", it.label, it.temp)
+	}
+	return strings.Join(parts, " • ")
+}
+
+func wifiBandLabel(id, desc string) string {
+	lowerID := strings.ToLower(id)
+	lowerDesc := strings.ToLower(desc)
+	switch {
+	case strings.Contains(lowerDesc, "2.4") || lowerID == "wifimaster0":
+		return "2.4G"
+	case strings.Contains(lowerDesc, "6") || lowerID == "wifimaster2":
+		return "6G"
+	case strings.Contains(lowerDesc, "5") || lowerID == "wifimaster1":
+		return "5G"
+	default:
+		return id
+	}
 }
 
 // SetInterfaceState brings an interface up or down via `interface <id> up|down`.
